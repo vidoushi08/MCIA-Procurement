@@ -72,6 +72,15 @@ function renderShell(activeKey, crumb, items = NAV_ITEMS, portal = "STAFF PORTAL
       <div class="brand"><img src="../assets/img/mcia-logo.png" alt="MCIA"></div>
       <div class="sidebar-label">${portal}</div>
       <nav class="nav">${navHtml}</nav>
+      <div class="portal-switcher">
+        <label for="portalTarget">Switch portal</label>
+        <select class="input" id="portalTarget">
+          <option value="STAFF">Staff</option>
+          <option value="DEPT_HEAD">Department Head</option>
+          <option value="ADMIN">Administrator</option>
+        </select>
+        <button class="signout" id="switchPortal" type="button" title="Sign out and sign in with an account assigned to this portal">${icon("sign-in")}<span>Continue to sign in</span></button>
+      </div>
       <div class="sidebar-photo">
         <img src="../assets/img/sidebar-field.jpg" alt="">
         <div class="caption">
@@ -92,6 +101,13 @@ function renderShell(activeKey, crumb, items = NAV_ITEMS, portal = "STAFF PORTAL
   );
 
   document.getElementById("signOut").addEventListener("click", signOut);
+  const portalTarget = document.getElementById("portalTarget");
+  if (session.user()?.role) portalTarget.value = session.user().role;
+  document.getElementById("switchPortal").addEventListener("click", () => {
+    const role = portalTarget.value;
+    session.clear();
+    location.href = `../index.html?portal=${encodeURIComponent(role)}`;
+  });
   hydrateIcons(app);
 }
 

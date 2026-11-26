@@ -32,6 +32,7 @@ class QuotationLineResponse(BaseModel):
     is_compliant: Optional[bool] = None
     is_approved_lowest: bool
     is_lowest_compliant: bool = False
+    is_lowest_price: bool = False
     supplier_name: Optional[str] = None
     supplier_email: Optional[str] = None
     supplier_phone: Optional[str] = None

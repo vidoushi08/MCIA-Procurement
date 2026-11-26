@@ -178,7 +178,9 @@ def test_multi_item_request_uses_stock_for_available_lines_and_quotes_for_short_
     assert quote_id > 0
 
 
-def test_supplier_package_can_cover_selected_lines_and_admin_receives_comparison(seeded):
+def test_supplier_package_can_cover_selected_lines_and_admin_receives_comparison(seeded, monkeypatch):
+    from types import SimpleNamespace
+    from src.app.tenders import ai_engine
     from src.app.inventory.models import InventoryItem
 
     db = SessionLocal()
@@ -232,13 +234,49 @@ def test_supplier_package_can_cover_selected_lines_and_admin_receives_comparison
     second = seeded.post("/tenders/quotations", json=full_package,
                          headers=login(seeded, "staff@test.com"))
     assert second.status_code == 200 and len(second.json()["lines"]) == 2
+    saved = seeded.get(
+        f"/tenders/requisition/{req['id']}/quotations",
+        headers=login(seeded, "staff@test.com"),
+    )
+    assert saved.status_code == 200
+    assert [quote["supplier_name"] for quote in saved.json()] == [
+        "Office Supply Co",
+        "Second Supplier",
+    ]
+    assert len(saved.json()[1]["lines"]) == 2
+    forbidden = seeded.get(
+        f"/tenders/requisition/{req['id']}/quotations",
+        headers=login(seeded, "other@test.com"),
+    )
+    assert forbidden.status_code == 403
     sent = seeded.put(f"/requisitions/{req['id']}/submit-quotes",
                       headers=login(seeded, "staff@test.com"))
     assert sent.status_code == 200 and sent.json()["status"] == "PENDING_ADMIN"
 
+    gemini_prompts = []
+
+    class FakeModels:
+        def generate_content(self, model, contents):
+            gemini_prompts.append(contents)
+            return SimpleNamespace(text="MATCH requested item")
+
+    class FakeClient:
+        def __init__(self, api_key):
+            self.models = FakeModels()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setattr(ai_engine.genai, "Client", FakeClient)
     matrix = seeded.get(f"/tenders/requisition/{req['id']}/ai-matrix",
                         headers=login(seeded, "admin@test.com"))
     assert matrix.status_code == 200
+    stapler = next(item for item in matrix.json() if item["item_name"] == "Stapler")
+    assert len(stapler["quotation_lines"]) == 2
+    assert {line["supplier_name"] for line in stapler["quotation_lines"]} == {
+        "Office Supply Co",
+        "Second Supplier",
+    }
+    assert len(gemini_prompts) == 3
+    assert sum("Stapler" in prompt for prompt in gemini_prompts) == 2
     signed = seeded.put(f"/requisitions/{req['id']}/sign-admin",
                         headers=login(seeded, "admin@test.com"))
     assert signed.status_code == 200 and signed.json()["status"] == "TENDER_OPEN"
@@ -347,6 +385,52 @@ def open_tender(client, item, qty, prices=(120.0,), compare=True, sign=True):
                             headers=login(client, "admin@test.com"))
         assert signed.status_code == 200 and signed.json()["status"] == "TENDER_OPEN"
     return req
+
+
+def test_comparative_table_can_be_exported_to_excel(seeded):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    req = open_tender(
+        seeded, "Stapler", 10, prices=(150.0, 100.0), compare=False, sign=False
+    )
+    response = seeded.get(
+        f"/tenders/requisition/{req['id']}/comparative.xlsx",
+        headers=login(seeded, "admin@test.com"),
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert response.headers["content-disposition"].endswith(
+        f'REQ-{req["id"]:04d}-comparative.xlsx"'
+    )
+    worksheet = load_workbook(BytesIO(response.content), read_only=True).active
+    assert worksheet.title == "Comparative Table"
+    assert [cell.value for cell in worksheet[1]][:7] == [
+        "Requisition",
+        "Requested item",
+        "Quantity",
+        "Supplier",
+        "Quoted item",
+        "Price (Rs)",
+        "Price comparison",
+    ]
+    assert [worksheet.cell(row=row, column=6).value for row in (2, 3)] == [
+        100.0,
+        150.0,
+    ]
+    assert [worksheet.cell(row=row, column=7).value for row in (2, 3)] == [
+        "Lowest price",
+        "Higher than lowest",
+    ]
+
+    forbidden = seeded.get(
+        f"/tenders/requisition/{req['id']}/comparative.xlsx",
+        headers=login(seeded, "staff@test.com"),
+    )
+    assert forbidden.status_code == 403
 
 
 def test_quote_submission_notifies_administrators(seeded, monkeypatch):
@@ -529,6 +613,68 @@ def test_ai_matrix_local_fallback_without_key(seeded, monkeypatch):
     line = matrix[0]["quotation_lines"][0]
     assert line["is_compliant"] is True
     assert line["ai_flag_notes"] == "Verified match (Local Rule Check)."
+
+
+def test_ai_matrix_logs_gemini_failure(seeded, monkeypatch, caplog):
+    from src.app.tenders import ai_engine
+
+    class FailedModels:
+        def generate_content(self, model, contents):
+            raise RuntimeError("Gemini request failed")
+
+    class FailedClient:
+        def __init__(self, api_key):
+            self.models = FailedModels()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setattr(ai_engine.genai, "Client", FailedClient)
+    req = open_tender(
+        seeded, "Stapler", 10, prices=(150.0, 100.0), compare=False, sign=False
+    )
+
+    with caplog.at_level("ERROR", logger=ai_engine.logger.name):
+        response = seeded.get(
+            f"/tenders/requisition/{req['id']}/ai-matrix",
+            headers=login(seeded, "admin@test.com"),
+        )
+
+    assert response.status_code == 200
+    assert "Gemini quotation evaluation failed" in caplog.text
+    assert "Gemini request failed" in caplog.text
+    lines = response.json()[0]["quotation_lines"]
+    assert [line["total_price"] for line in lines] == [100.0, 150.0]
+    assert [line["is_lowest_price"] for line in lines] == [True, False]
+    assert all(line["is_lowest_compliant"] is False for line in lines)
+    assert all(
+        "AI check unavailable (RuntimeError)" in line["ai_flag_notes"]
+        for line in lines
+    )
+
+
+def test_ai_matrix_explains_temporary_gemini_unavailability(seeded, monkeypatch):
+    from src.app.tenders import ai_engine
+
+    class BusyModels:
+        def generate_content(self, model, contents):
+            raise RuntimeError("503 UNAVAILABLE: high demand")
+
+    class BusyClient:
+        def __init__(self, api_key):
+            self.models = BusyModels()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setattr(ai_engine.genai, "Client", BusyClient)
+    req = open_tender(seeded, "Stapler", 10, compare=False, sign=False)
+
+    response = seeded.get(
+        f"/tenders/requisition/{req['id']}/ai-matrix",
+        headers=login(seeded, "admin@test.com"),
+    )
+
+    assert response.status_code == 200
+    line = response.json()[0]["quotation_lines"][0]
+    assert line["is_compliant"] is None
+    assert "Gemini is temporarily busy (503)" in line["ai_flag_notes"]
 
 
 def test_only_lowest_compliant_quote_can_be_paid(seeded):

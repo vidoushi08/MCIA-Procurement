@@ -11,6 +11,54 @@ const ADMIN_NAV = [
 
 const body = () => document.getElementById("pageBody");
 
+function renderComparativeTable(items, note, reqId) {
+  const content = items.map((item) => `
+    <strong>${escapeHtml(item.item_name)} × ${item.quantity_requested}</strong>
+    <table>
+      <thead><tr><th>Supplier</th><th>Quoted item</th><th>Price</th><th>Compliance</th><th>Comparison</th><th>AI notes</th></tr></thead>
+      <tbody>${item.quotation_lines.length ? item.quotation_lines.map((q) => `<tr>
+        <td>${escapeHtml(q.supplier_name || "")}</td>
+        <td>${escapeHtml(q.quoted_item_description)}</td>
+        <td>${money(q.total_price)}</td>
+        <td>${q.is_compliant === true ? "Compliant" : q.is_compliant === false ? "Not compliant" : "Not checked"}</td>
+        <td>${q.is_lowest_compliant ? "Lowest compliant" : q.is_lowest_price ? (q.is_compliant === false ? "Lowest price (not compliant)" : "Lowest price; compliance unchecked") : ""}</td>
+        <td>${escapeHtml(q.ai_flag_notes || "")}</td>
+      </tr>`).join("") : `<tr><td colspan="6">No quotations for this line.</td></tr>`}</tbody>
+    </table>`).join("");
+  const exportButton = items.some((item) => item.quotation_lines.length)
+    ? `<button class="btn btn-sm" type="button" data-export-comparative="${reqId}">Export to Excel</button>`
+    : "";
+  return `${note ? `<p class="item-sub">${escapeHtml(note)}</p>` : ""}${content}${exportButton}`;
+}
+
+async function downloadComparativeExcel(reqId) {
+  const workbook = await api.download(`/tenders/requisition/${reqId}/comparative.xlsx`);
+  const url = URL.createObjectURL(workbook);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `REQ-${String(reqId).padStart(4, "0")}-comparative.xlsx`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function wireComparativeExport(container) {
+  container.querySelectorAll("[data-export-comparative]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await downloadComparativeExcel(button.dataset.exportComparative);
+        flash("success", "Comparative table exported to Excel.");
+      } catch (error) {
+        flash("error", error.message);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+}
+
 async function renderDashboard() {
   const [reqs, tenders, payments, remarks] = await Promise.all([
     api.get("/requisitions/"),
@@ -40,7 +88,7 @@ async function renderRequisitions() {
       <td>${formatDate(r.created_at)}</td>
       <td>${statusPill(r.status)}</td>
       <td>${r.status === "PENDING_ADMIN"
-        ? `<button class="btn btn-sm" data-compare="${r.id}">Comparative table</button>
+        ? `<button class="btn btn-sm" data-compare="${r.id}">Generate comparative table</button>
            <button class="btn btn-sm btn-primary" data-act="sign" data-id="${r.id}">Sign</button>
            <button class="btn btn-sm" data-act="decline" data-id="${r.id}">Decline</button>`
         : ""}</td>
@@ -71,20 +119,51 @@ async function renderRequisitions() {
       const target = document.getElementById(`comparison-${btn.dataset.compare}`);
       btn.disabled = true;
       try {
-        const items = await api.get(`/tenders/requisition/${btn.dataset.compare}/ai-matrix`);
-        target.innerHTML = items.map((item) => `
-          <strong>${escapeHtml(item.item_name)} × ${item.quantity_requested}</strong>
-          <table>
-            <thead><tr><th>Supplier</th><th>Quoted item</th><th>Price</th><th>Compliance</th><th>Comparison</th><th>AI notes</th></tr></thead>
-            <tbody>${item.quotation_lines.length ? item.quotation_lines.map((q) => `<tr>
-              <td>${escapeHtml(q.supplier_name || "")}</td>
-              <td>${escapeHtml(q.quoted_item_description)}</td>
-              <td>${money(q.total_price)}</td>
-              <td>${q.is_compliant === true ? "Compliant" : q.is_compliant === false ? "Not compliant" : "Not checked"}</td>
-              <td>${q.is_lowest_compliant ? "Lowest compliant" : ""}</td>
-              <td>${escapeHtml(q.ai_flag_notes || "")}</td>
-            </tr>`).join("") : `<tr><td colspan="6">No quotations for this line.</td></tr>`}</tbody>
-          </table>`).join("");
+        const packages = await api.get(`/tenders/requisition/${btn.dataset.compare}/quotations`);
+        const requisition = reqs.find((row) => String(row.id) === btn.dataset.compare);
+        const itemsById = new Map((requisition?.items || []).map((item) => [
+          item.id,
+          {
+            item_name: item.item_name || `Item #${item.item_id}`,
+            quantity_requested: item.quantity_requested,
+            quotation_lines: [],
+          },
+        ]));
+        for (const quote of packages) {
+          for (const line of quote.lines) {
+            if (!itemsById.has(line.requisition_item_id)) {
+              itemsById.set(line.requisition_item_id, {
+                item_name: line.item_name || `Item #${line.requisition_item_id}`,
+                quantity_requested: line.quantity_requested,
+                quotation_lines: [],
+              });
+            }
+            itemsById.get(line.requisition_item_id).quotation_lines.push(line);
+          }
+        }
+
+        const savedItems = [...itemsById.values()];
+        target.innerHTML = renderComparativeTable(
+          savedItems,
+          packages.length
+            ? "Saved supplier prices are shown below. Gemini compliance checks are running."
+            : "No supplier quotations have been saved for this request.",
+          btn.dataset.compare
+        );
+        wireComparativeExport(target);
+        if (!packages.length) return;
+
+        const evaluatedItems = await api.get(`/tenders/requisition/${btn.dataset.compare}/ai-matrix`);
+        const unchecked = evaluatedItems.flatMap((item) => item.quotation_lines)
+          .filter((quote) => quote.is_compliant === null).length;
+        target.innerHTML = renderComparativeTable(
+          evaluatedItems,
+          unchecked
+            ? `Price comparison is shown, but Gemini could not check ${unchecked} quote(s). Retry later; review AI notes.`
+            : "Gemini compliance checks complete.",
+          btn.dataset.compare
+        );
+        wireComparativeExport(target);
       } catch (error) {
         flash("error", error.message);
       } finally {
@@ -104,7 +183,11 @@ async function renderTenders() {
           <td>${money(q.total_price)}</td>
           <td>${formatDate(q.expected_delivery_date)}</td>
           <td>${q.is_compliant === true ? `<span class="pill approved">Compliant</span>` : q.is_compliant === false ? `<span class="pill declined">Not compliant</span>` : `<span class="pill pending">Not checked</span>`}</td>
-          <td>${q.is_lowest_compliant ? `<span class="pill fulfilled">Lowest</span>` : ""}</td>
+          <td>${q.is_lowest_compliant
+            ? `<span class="pill fulfilled">Lowest compliant</span>`
+            : q.is_lowest_price
+              ? `<span class="pill pending">${q.is_compliant === false ? "Lowest price; not compliant" : "Lowest price; unchecked"}</span>`
+              : ""}</td>
           <td class="item-sub">${escapeHtml(q.ai_flag_notes || "")}</td>
           <td>${q.is_compliant && q.is_lowest_compliant
             ? `<button class="btn btn-sm btn-primary" data-act="pay" data-id="${q.id}" data-amount="${q.total_price}">Approve &amp; pay</button>`
@@ -119,7 +202,10 @@ async function renderTenders() {
     return `<div class="card table-card" style="margin-bottom:24px">
       <div class="card-body" style="display:flex;justify-content:space-between;align-items:center">
         <div><strong>${requestRef(t.requisition_id)}</strong> · ${escapeHtml(t.staff_name)}</div>
-        <button class="btn btn-sm" data-act="ai" data-id="${t.requisition_id}">Update comparative table</button>
+        <div>
+          <button class="btn btn-sm" data-act="ai" data-id="${t.requisition_id}">Update comparative table</button>
+          <button class="btn btn-sm" data-act="export" data-id="${t.requisition_id}">Export to Excel</button>
+        </div>
       </div>
       <div class="card-body">${itemTables}</div>
     </div>`;
@@ -130,8 +216,20 @@ async function renderTenders() {
 
   wireActions(body(), {
     ai: async (btn) => {
-      await api.get(`/tenders/requisition/${btn.dataset.id}/ai-matrix`);
-      return "AI compliance check complete.";
+      const items = await api.get(`/tenders/requisition/${btn.dataset.id}/ai-matrix`);
+      const quotes = items.flatMap((item) => item.quotation_lines);
+      const unchecked = quotes.filter((quote) => quote.is_compliant === null).length;
+      if (unchecked) {
+        return `Comparative table refreshed, but AI could not check ${unchecked} quote(s). Review the AI notes and backend log.`;
+      }
+      if (quotes.some((quote) => quote.ai_flag_notes?.includes("Local Rule Check"))) {
+        return "Comparative table refreshed using local checks; Gemini was not used.";
+      }
+      return quotes.length ? "AI compliance check complete." : "No supplier quotations were available to compare.";
+    },
+    export: async (btn) => {
+      await downloadComparativeExcel(btn.dataset.id);
+      return "Comparative table exported to Excel.";
     },
     pay: async (btn) => {
       const cheque = window.prompt("Cheque number for this payment");

@@ -29,9 +29,26 @@
     const requestContainer = document.getElementById("quoteRequests");
     let currentStaff;
 
+    function formatQuoteMoney(value) {
+      return `Rs ${Number(value).toLocaleString("en-GB", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+    }
+
     function renderQuoteRequest(req) {
       const lines = req.items.filter((item) => item.status === "PENDING_QUOTES");
       const allQuoted = lines.every((item) => item.quotation_count > 0);
+      const savedPackages = req.quotation_packages.length
+        ? req.quotation_packages.map((quote) => `
+          <div class="quote-line-entry">
+            <strong>${escapeHtml(quote.supplier_name)} · ${formatQuoteMoney(quote.total_price)}</strong>
+            <div class="item-sub">${escapeHtml(quote.supplier_email)} · ${escapeHtml(quote.supplier_phone)} · expected ${formatDate(quote.expected_delivery_date)}</div>
+            ${quote.lines.map((line) => `
+              <div class="item-sub">${escapeHtml(line.item_name || "Unknown item")}: ${escapeHtml(line.quoted_item_description)} · ${formatQuoteMoney(line.total_price)}</div>
+            `).join("")}
+          </div>`).join("")
+        : `<p class="item-sub">No supplier packages saved yet. Saved packages will appear here before you send them to Admin.</p>`;
       const lineFields = lines.map((item) => `
         <div class="quote-line-entry">
           <label class="quote-line-choice">
@@ -59,6 +76,10 @@
           </div>
           <span class="pill pending">Waiting for quotations</span>
         </div>
+        <div class="card-body">
+          <h3>Saved supplier quotations (${req.quotation_packages.length})</h3>
+          ${savedPackages}
+        </div>
         <form class="quote-package-form" data-request-id="${req.id}">
           <div class="card-body">
             <div class="form-row">
@@ -73,10 +94,10 @@
             ${lineFields}
           </div>
           <div class="card-foot">
-            <span>Save one or more supplier packages. Add at least one quote for every out-of-stock line before sending the request to Admin.</span>
+            <span>Each save records one supplier package. To compare the same item from another supplier, save another package and select that item again. Review the saved packages, then send all quotes to Admin; you cannot add quotes after sending.</span>
             <div class="quote-actions">
               <button class="btn btn-primary" type="submit">Save supplier quote</button>
-              <button class="btn send-to-admin" type="button" data-request-id="${req.id}" ${allQuoted ? "" : "disabled"}>Send quotes to Admin</button>
+              <button class="btn send-to-admin" type="button" data-request-id="${req.id}" ${allQuoted ? "" : "disabled"}>Send all saved quotes to Admin</button>
             </div>
           </div>
         </form>
@@ -86,8 +107,12 @@
     async function loadQuoteRequests() {
       const requests = await api.get(`/requisitions/staff/${currentStaff.id}/progress`);
       const pending = requests.filter((req) => req.status === "PENDING_QUOTES");
-      requestContainer.innerHTML = pending.length
-        ? pending.map(renderQuoteRequest).join("")
+      const requestsWithQuotes = await Promise.all(pending.map(async (req) => ({
+        ...req,
+        quotation_packages: await api.get(`/tenders/requisition/${req.id}/quotations`),
+      })));
+      requestContainer.innerHTML = requestsWithQuotes.length
+        ? requestsWithQuotes.map(renderQuoteRequest).join("")
         : `<div class="card card-body">No requests are waiting for quotations. Requests appear here after Head approval when one or more items need supplier quotes.</div>`;
       wireQuoteForms();
     }
@@ -116,7 +141,7 @@
           const button = form.querySelector('button[type="submit"]');
           button.disabled = true;
           try {
-            await api.post("/tenders/quotations", {
+            const saved = await api.post("/tenders/quotations", {
               requisition_id: Number(form.dataset.requestId),
               supplier_name: form.querySelector(".supplier-name").value.trim(),
               supplier_email: form.querySelector(".supplier-email").value.trim(),
@@ -125,7 +150,11 @@
               lines,
             });
             await loadQuoteRequests();
-            showNotice(notice, "success", "Supplier quotation saved. You can add another supplier quote.");
+            showNotice(
+              notice,
+              "success",
+              `Saved ${saved.lines.length} quoted line(s) from ${saved.supplier_name}. Save other suppliers before sending all quotes to Admin.`
+            );
           } catch (error) {
             showNotice(notice, "error", error.message);
           } finally {

@@ -1,13 +1,16 @@
+import logging
 import os
 import re
 from pathlib import Path
 from dotenv import load_dotenv
 from google import genai
 
+logger = logging.getLogger(__name__)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(PROJECT_ROOT / "config" / ".env")
 
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.8-flash"
 VERDICT_PATTERN = re.compile(r"^\s*(MISMATCH|MATCH)\b[\s:.,-]*(.*)$", re.IGNORECASE | re.DOTALL)
 
 
@@ -34,6 +37,19 @@ def _local_check(requested_item_name: str, quote):
     return False, f"WARNING: Quoted item '{quote.quoted_item_description}' may not match '{requested_item_name}'."
 
 
+def _failure_note(error: Exception):
+    message = str(error)
+    if re.search(r"\b503\b", message):
+        return "Gemini is temporarily busy (503). Retry later; manual review advised."
+    if re.search(r"\b429\b", message):
+        return "Gemini rate limit reached (429). Retry later; manual review advised."
+    if re.search(r"\b404\b", message):
+        return "Gemini model unavailable (404). Check the configured model; manual review advised."
+    if re.search(r"\b(401|403)\b", message):
+        return "Gemini rejected the API key or model access (401/403). Check configuration."
+    return f"AI check unavailable ({type(error).__name__}); manual review advised."
+
+
 def evaluate_quotations(requested_item_name: str, quotes: list):
     if not quotes:
         return []
@@ -44,7 +60,15 @@ def evaluate_quotations(requested_item_name: str, quotes: list):
             q.is_compliant, q.ai_flag_notes = _local_check(requested_item_name, q)
         return sorted(quotes, key=lambda x: x.total_price)
 
-    client = genai.Client(api_key=api_key)
+    try:
+        client = genai.Client(api_key=api_key)
+    except Exception as error:
+        logger.exception("Could not initialize Gemini client; using manual review")
+        for q in quotes:
+            q.is_compliant = None
+            q.ai_flag_notes = _failure_note(error)
+        return sorted(quotes, key=lambda x: x.total_price)
+
     for q in quotes:
         prompt = (
             f"You are an MCIA procurement auditor. Requested item: '{requested_item_name}'. "
@@ -55,8 +79,9 @@ def evaluate_quotations(requested_item_name: str, quotes: list):
         try:
             response = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
             q.is_compliant, q.ai_flag_notes = parse_verdict(response.text)
-        except Exception:
+        except Exception as error:
+            logger.exception("Gemini quotation evaluation failed; using manual review")
             q.is_compliant = None
-            q.ai_flag_notes = "AI check unavailable; manual review advised."
+            q.ai_flag_notes = _failure_note(error)
 
     return sorted(quotes, key=lambda x: x.total_price)

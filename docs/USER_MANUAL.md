@@ -11,6 +11,7 @@ This manual covers day-to-day use of the stationery e-procurement system for sta
    * **Staff**: `frontend/staff/dashboard.html`
    * **Department head**: `frontend/dept-head/dashboard.html`
    * **Administrator**: `frontend/admin/dashboard.html`
+5. To use another role, select it under **Switch portal** in the sidebar and continue to sign in with that account's credentials. Roles cannot be changed without signing in as a user assigned that role.
 
 Sessions last 8 hours. If your session expires, you are sent back to the sign-in page.
 
@@ -30,7 +31,7 @@ Request stages: Head approval, quotation collection when any line is short in st
 Use **Remarks** to send a complaint or comment to the administrators. Give a category, a subject and a description of at least 10 characters. You can attach up to 5 PDF, JPG or PNG files, each up to 10 MB. You can see the status of your remarks (pending review, in progress, resolved), open your attachments, and read any admin response.
 
 ### Log a quotation
-After the Department Head approves a request with out-of-stock lines, open **Supplier quotations**. Add a supplier package, select the request lines it covers, and enter the quoted description and total price for each selected line. You may save multiple supplier packages; there is no three-quote minimum, but every line that needs tendering must have at least one quote before you send the package to Admin. The Admin reviews the comparative table and signs the request.
+After the Department Head approves a request with out-of-stock lines, open **Supplier quotations**. Add a supplier package, select the request lines it covers, and enter the quoted description and total price for each selected line. Each save stores that supplier package and its item lines in the database; saved packages are listed on this page so staff can review them before sending. Save a package for each supplier you want to compare. There is no three-quote minimum, but every line that needs tendering must have at least one quote before you select **Send all saved quotes to Admin**. After sending, the request moves to **Pending admin approval**, and staff can no longer add quotes. Admins find it under **Requisitions**, then select **Generate comparative table**.
 
 ### Manage profile
 Update your contact details from **Manage profile**.
@@ -45,10 +46,10 @@ Update your contact details from **Manage profile**.
 ## 4. Administrator
 
 ### Requisitions
-Review the multi-item request after Head approval and, when quotations are needed, review the line-by-line comparative table before signing or declining. At final approval, each line with sufficient stock is issued from inventory; shortage lines open for tender.
+Review the multi-item request after Head approval and, when quotations are needed, review the line-by-line comparative table before signing or declining. Select **Export to Excel** in the generated comparison to download supplier prices and the lowest-price indicator as an `.xlsx` workbook. At final approval, each line with sufficient stock is issued from inventory; shortage lines open for tender.
 
 ### Tenders
-1. Open the comparative table for each open tender and run the **AI compliance check** on its quotation lines. The check uses Gemini when configured (see section 6), otherwise a local fallback is used.
+1. Open the comparative table for each open tender and run the **AI compliance check** on its quotation lines. Use **Export to Excel** to download the comparison. The check uses Gemini when configured (see section 6), otherwise a local fallback is used.
 2. Only a compliant quotation line can be approved, and only the lowest compliant line for that item can be paid.
 
 ### Finance

@@ -45,6 +45,7 @@ button, input, select, textarea { font: inherit; }
   position: sticky;
   top: 0;
   height: 100vh;
+  overflow-y: auto;
 }
 
 .brand {
@@ -79,6 +80,24 @@ button, input, select, textarea { font: inherit; }
 }
 .nav a:hover { background: var(--green-hover); }
 .nav a.active { background: var(--green-hover); font-weight: 600; color: #fff; }
+
+.portal-switcher {
+  margin: 18px 16px 0;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+.portal-switcher label {
+  display: block;
+  margin-bottom: 8px;
+  color: #e6efe2;
+  font-size: 13px;
+}
+.portal-switcher .input { width: 100%; }
+.portal-switcher .signout {
+  margin: 8px 0 0;
+  padding: 8px 0;
+  border: 0;
+}
 
 .sidebar-photo {
   position: relative;

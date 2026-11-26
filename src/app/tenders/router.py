@@ -1,7 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from io import BytesIO
 import datetime
 from typing import List
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from sqlalchemy.orm import Session
 
 from src.app import audit
 from src.app.database import get_db
@@ -53,6 +58,7 @@ def _line_response(db: Session, line: models.SupplierQuotationLine, req_item=Non
         "is_compliant": line.is_compliant,
         "is_approved_lowest": bool(line.is_approved_lowest),
         "is_lowest_compliant": False,
+        "is_lowest_price": False,
         "supplier_name": quote.supplier_name if quote else "",
         "supplier_email": quote.supplier_email if quote else "",
         "supplier_phone": quote.supplier_phone if quote else "",
@@ -60,14 +66,24 @@ def _line_response(db: Session, line: models.SupplierQuotationLine, req_item=Non
     }
 
 
+def _lowest_compliant_line_id(lines):
+    compliant = [line for line in lines if line.is_compliant is True]
+    lowest_price = min((line.total_price for line in compliant), default=None)
+    return next(
+        (line.id for line in compliant if line.total_price == lowest_price), None
+    )
+
+
 def _comparative_item(db: Session, req_item: req_models.RequisitionItem, lines, lowest_id=None):
     item = db.query(inv_models.InventoryItem).filter(
         inv_models.InventoryItem.id == req_item.item_id
     ).first()
     responses = []
+    lowest_price = min((line.total_price for line in lines), default=None)
     for line in lines:
         row = _line_response(db, line, req_item)
         row["is_lowest_compliant"] = line.id == lowest_id
+        row["is_lowest_price"] = lowest_price is not None and line.total_price == lowest_price
         responses.append(row)
     return {
         "requisition_item_id": req_item.id,
@@ -205,6 +221,172 @@ def list_open_tenders(
 
 
 @router.get(
+    "/requisition/{req_id}/quotations",
+    response_model=List[schemas.QuotationResponse],
+)
+def list_requisition_quotations(
+    req_id: int,
+    db: Session = Depends(get_db),
+    current: user_models.User = Depends(require_roles("STAFF", "ADMIN")),
+):
+    req = db.query(req_models.Requisition).filter(
+        req_models.Requisition.id == req_id
+    ).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Requisition not found")
+    if current.role.upper() == "STAFF" and req.staff_id != current.id:
+        raise HTTPException(status_code=403, detail="Staff can only view quotations for their own requests")
+
+    quotations = db.query(models.SupplierQuotation).filter(
+        models.SupplierQuotation.requisition_id == req.id
+    ).order_by(models.SupplierQuotation.id).all()
+    result = []
+    for quotation in quotations:
+        lines = db.query(models.SupplierQuotationLine).filter(
+            models.SupplierQuotationLine.quotation_id == quotation.id
+        ).order_by(models.SupplierQuotationLine.id).all()
+        result.append({
+            "id": quotation.id,
+            "requisition_id": quotation.requisition_id,
+            "supplier_name": quotation.supplier_name,
+            "supplier_email": quotation.supplier_email,
+            "supplier_phone": quotation.supplier_phone,
+            "expected_delivery_date": quotation.expected_delivery_date,
+            "quoted_item_description": quotation.quoted_item_description,
+            "total_price": quotation.total_price,
+            "ai_flag_notes": quotation.ai_flag_notes,
+            "is_compliant": quotation.is_compliant,
+            "is_approved_lowest": bool(quotation.is_approved_lowest),
+            "lines": [_line_response(db, line) for line in lines],
+        })
+    return result
+
+
+@router.get("/requisition/{req_id}/comparative.xlsx")
+def export_comparative_table(
+    req_id: int,
+    db: Session = Depends(get_db),
+    _admin: user_models.User = Depends(require_roles("ADMIN")),
+):
+    req = db.query(req_models.Requisition).filter(
+        req_models.Requisition.id == req_id
+    ).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Requisition not found")
+    if req.status not in {"PENDING_ADMIN", "TENDER_OPEN"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Comparisons are available after Head approval and quote submission",
+        )
+
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = "Comparative Table"
+    worksheet.append([
+        "Requisition",
+        "Requested item",
+        "Quantity",
+        "Supplier",
+        "Quoted item",
+        "Price (Rs)",
+        "Price comparison",
+        "Compliance",
+        "AI notes",
+        "Expected delivery",
+    ])
+
+    for cell in worksheet[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill(fill_type="solid", fgColor="1F5D43")
+        cell.alignment = Alignment(horizontal="center", wrap_text=True)
+
+    for request_item in _legacy_items(db, req):
+        quote_lines = db.query(models.SupplierQuotationLine).filter(
+            models.SupplierQuotationLine.requisition_item_id == request_item.id
+        ).all()
+        item = _comparative_item(
+            db,
+            request_item,
+            quote_lines,
+            _lowest_compliant_line_id(quote_lines),
+        )
+        if not item["quotation_lines"]:
+            worksheet.append([
+                f"REQ-{req.id:04d}",
+                item["item_name"],
+                item["quantity_requested"],
+                "",
+                "",
+                None,
+                "No quotations",
+                "Not checked",
+                "",
+                None,
+            ])
+            continue
+
+        lowest_count = sum(
+            line["is_lowest_price"] for line in item["quotation_lines"]
+        )
+        for line in item["quotation_lines"]:
+            if line["is_lowest_price"]:
+                comparison = "Lowest price (tie)" if lowest_count > 1 else "Lowest price"
+            else:
+                comparison = "Higher than lowest"
+            compliance = (
+                "Compliant" if line["is_compliant"] is True
+                else "Not compliant" if line["is_compliant"] is False
+                else "Not checked"
+            )
+            worksheet.append([
+                f"REQ-{req.id:04d}",
+                item["item_name"],
+                item["quantity_requested"],
+                line["supplier_name"],
+                line["quoted_item_description"],
+                line["total_price"],
+                comparison,
+                compliance,
+                line["ai_flag_notes"] or "",
+                line["expected_delivery_date"],
+            ])
+            if line["is_lowest_price"]:
+                for column in (6, 7):
+                    cell = worksheet.cell(row=worksheet.max_row, column=column)
+                    cell.fill = PatternFill(fill_type="solid", fgColor="E2F0D9")
+                    cell.font = Font(bold=True, color="006100")
+
+    worksheet.freeze_panes = "A2"
+    worksheet.auto_filter.ref = worksheet.dimensions
+    worksheet.column_dimensions["A"].width = 16
+    worksheet.column_dimensions["B"].width = 30
+    worksheet.column_dimensions["C"].width = 12
+    worksheet.column_dimensions["D"].width = 24
+    worksheet.column_dimensions["E"].width = 32
+    worksheet.column_dimensions["F"].width = 16
+    worksheet.column_dimensions["G"].width = 24
+    worksheet.column_dimensions["H"].width = 18
+    worksheet.column_dimensions["I"].width = 50
+    worksheet.column_dimensions["J"].width = 22
+    for cell in worksheet["F"][1:]:
+        cell.number_format = '"Rs " #,##0.00'
+    for cell in worksheet["J"][1:]:
+        cell.number_format = "yyyy-mm-dd hh:mm"
+
+    output = BytesIO()
+    workbook.save(output)
+    return Response(
+        content=output.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="REQ-{req.id:04d}-comparative.xlsx"'
+            )
+        },
+    )
+
+
+@router.get(
     "/requisition/{req_id}/ai-matrix",
     response_model=List[schemas.ComparativeItemResponse],
 )
@@ -229,11 +411,7 @@ def generate_ai_comparative_matrix(
         ).all()
         if item and quote_lines:
             ai_engine.evaluate_quotations(item.item_name, quote_lines)
-        compliant = [line for line in quote_lines if line.is_compliant is True]
-        lowest = min((line.total_price for line in compliant), default=None)
-        lowest_id = next(
-            (line.id for line in compliant if line.total_price == lowest), None
-        )
+        lowest_id = _lowest_compliant_line_id(quote_lines)
         result.append(_comparative_item(db, request_item, quote_lines, lowest_id))
     req.comparison_generated_at = datetime.datetime.utcnow()
     db.commit()

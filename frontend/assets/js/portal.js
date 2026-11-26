@@ -68,12 +68,12 @@ function textInput(id, opts = {}) {
     opts.minlength ? `minlength="${opts.minlength}"` : "",
     opts.placeholder ? `placeholder="${escapeHtml(opts.placeholder)}"` : "",
   ].join(" ");
-  return `<input class="input" id="${id}" ${attrs}>`;
+  return `<input class="input" id="${id}" name="${id}" ${attrs}>`;
 }
 
 function selectInput(id, options) {
   const opts = options.map(([value, label]) => `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`).join("");
-  return `<select class="input" id="${id}">${opts}</select>`;
+  return `<select class="input" id="${id}" name="${id}">${opts}</select>`;
 }
 
 function onFormSubmit(form, handler, reload) {
