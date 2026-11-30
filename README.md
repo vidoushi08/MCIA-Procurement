@@ -1,17 +1,17 @@
 # MCIA Low-Value Stationery E-Procurement & Inventory Management Platform
 
-An AI-powered internal procurement and inventory system developed during an internship placement at the **Mauritius Cane Industry Authority (MCIA)**. 
+A departmental procurement and inventory system developed during an internship placement at the **Mauritius Cane Industry Authority (MCIA)**.
 
-This platform digitizes low-value office stationery requests, enforces multi-tier digital signatures, automates live stock deductions, evaluates out-of-stock supplier quotations using Google Gemini AI, and tracks delivery Service Level Agreements (SLAs).
+This platform digitizes low-value office stationery requests, supports item-by-item Department Head decisions, sends requests to department-matched suppliers, and tracks Administrator approval and stock follow-up.
 
 ---
 
 ## Core System Workflow
 
-1. **Multi-Item Requisition & Approvals:** Staff submit multiple stationery lines in one request. The **Department Head** reviews it first; staff see separate Head and Administrator approval statuses.
-2. **Staff-Led Quotations:** After Head approval, staff collect supplier quotes for out-of-stock lines and send the quote package to the Administrator. A supplier quote can cover selected lines, with a price recorded for each.
-3. **Stock Check & Comparative Tables:** At Administrator approval, available stock is atomically deducted per line; only shortage lines enter tendering. The Administrator reviews a line-by-line comparative table, with Gemini compliance checks available.
-4. **Cheque Issuance & SLA Reminders:** The Administrator approves the lowest-cost compliant bid for each tendered line and records the **issued cheque number**. Automated reminders alert staff/admins before the due date and flag overdue follow-up.
+1. **Multi-Item Requisition:** Staff submit multiple stationery lines together, including the purpose and specifications.
+2. **Item-by-Item Head Decision:** The Department Head accepts or declines each line independently. A reason is required for every declined line, and staff receive the outcome of every item.
+3. **Department Supplier Emails:** Once the Head decides, active suppliers grouped under the requester's department receive an email containing accepted lines. Suppliers can be assigned to multiple departments in the Admin portal.
+4. **Administrator Approval & Follow-up:** The Administrator approves or declines accepted lines. Available stock is deducted; shortage lines are marked for supplier follow-up. The workflow currently stops before quotations, comparative tables, tenders and finance.
 
 ---
 
@@ -19,7 +19,6 @@ This platform digitizes low-value office stationery requests, enforces multi-tie
 
 * **Backend Framework:** Python 3.11+, FastAPI, Pydantic
 * **Database & ORM:** MySQL 8.0, SQLAlchemy, PyMySQL
-* **Artificial Intelligence:** Google Gemini API (`google-genai`)
 * **Frontend:** HTML5, CSS3, JavaScript
 * **Version Control:** Git & GitHub
 
@@ -47,26 +46,24 @@ This platform digitizes low-value office stationery requests, enforces multi-tie
 4. **Configure environment variables (`config/.env`):**
    ```text
    DATABASE_URL=mysql+pymysql://mcia_app:YOUR_APP_PASSWORD@localhost:3306/mcia_procurement
-   GEMINI_API_KEY=your_gemini_api_key_here
    APP_SECRET_KEY=a_long_random_string
    SMTP_HOST=smtp.example.com
    SMTP_FROM=procurement@example.com
    ```
-   Use a dedicated application user rather than `root`. Do not commit this file. See `config/.env.example` for every option, including `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SLA_CHECK_ENABLED` and `SLA_CHECK_INTERVAL_MINUTES`.
+   Use a dedicated application user rather than `root`. Do not commit this file. See `config/.env.example` for optional SMTP settings.
 
    | Variable | Purpose |
    | --- | --- |
    | `DATABASE_URL` | MySQL connection string (required). |
    | `APP_SECRET_KEY` | Signs login tokens. Set it, or tokens become invalid on every server restart. |
-   | `GEMINI_API_KEY` | Enables Gemini quotation checks. A local fallback check runs without it. |
-   | `SMTP_HOST`, `SMTP_FROM` (plus optional `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`) | Sends workflow and supplier delivery emails. Without them, notifications are logged only. |
-   | `SLA_CHECK_ENABLED`, `SLA_CHECK_INTERVAL_MINUTES` | Background SLA reminder loop (default on, every 60 minutes). |
+   | `SMTP_HOST`, `SMTP_FROM` (plus optional `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`) | Sends Department Head, staff and supplier request emails. Without them, delivery is logged and shown as unsuccessful. |
 
 5. **Create the MySQL database and application user:**
    ```sql
    CREATE DATABASE mcia_procurement;
    CREATE USER 'mcia_app'@'localhost' IDENTIFIED BY 'YOUR_APP_PASSWORD';
-   GRANT ALL PRIVILEGES ON mcia_procurement.* TO 'mcia_app'@'localhost';
+   GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES
+     ON mcia_procurement.* TO 'mcia_app'@'localhost';
    ```
 
 6. **Start the FastAPI server:**
@@ -91,7 +88,7 @@ This platform digitizes low-value office stationery requests, enforces multi-tie
 
 ## Running the Tests
 
-The suite uses an in-memory SQLite database, so it needs no MySQL server or Gemini key:
+The suite uses an in-memory SQLite database, so it needs no MySQL server:
 
 ```powershell
 .\venv\Scripts\python.exe -m pytest -q -p no:warnings

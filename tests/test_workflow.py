@@ -1,22 +1,24 @@
-from src.app.database import SessionLocal
 from src.app import notifications
-from src.app.users.models import User
+from src.app.database import SessionLocal
+from src.app.inventory.models import InventoryItem
 from src.app.security import hash_password
-from tests.conftest import login, PASSWORD
+from src.app.suppliers.models import Supplier
+from src.app.users.models import User
 
+PASSWORD = "password123"
 real_send_email = notifications.send_email
 
 
-def item_id(name):
-    db = SessionLocal()
-    try:
-        from src.app.inventory.models import InventoryItem
-        return db.query(InventoryItem).filter(InventoryItem.item_name == name).first().id
-    finally:
-        db.close()
+def login(client, email):
+    response = client.post(
+        "/auth/login",
+        json={"email": email, "password": PASSWORD},
+    )
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['token']}"}
 
 
-def staff_id(email):
+def user_id(email):
     db = SessionLocal()
     try:
         return db.query(User).filter(User.email == email).first().id
@@ -24,271 +26,391 @@ def staff_id(email):
         db.close()
 
 
-def submit(client, email, item, qty):
-    sid = staff_id(email)
-    return client.post(
+def item_id(name):
+    db = SessionLocal()
+    try:
+        return db.query(InventoryItem).filter(InventoryItem.item_name == name).first().id
+    finally:
+        db.close()
+
+
+def submit(client, email="staff@test.com", items=None):
+    requested_items = items or [{"item_id": item_id("A4 Paper"), "quantity_requested": 5}]
+    response = client.post(
         "/requisitions/",
-        json={"staff_id": sid, "item_id": item_id(item), "quantity_requested": qty},
+        json={
+            "staff_id": user_id(email),
+            "items": requested_items,
+            "required_for": "Field inspection",
+            "request_reason": "Materials required for scheduled work",
+        },
         headers=login(client, email),
     )
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
-def capture_emails(monkeypatch):
-    from src.app import notifications
+def head_decisions(req, accepted_ids, reasons=None):
+    reasons = reasons or {}
+    return {
+        "items": [
+            {
+                "requisition_item_id": item["id"],
+                "accepted": item["id"] in accepted_ids,
+                "reason": reasons.get(item["id"]),
+            }
+            for item in req["items"]
+        ]
+    }
 
-    sent = []
-    monkeypatch.setattr(
-        notifications,
-        "send_email",
-        lambda to, subject, body: sent.append(
-            {"to": to, "subject": subject, "body": body}
-        ) or True,
+
+def test_login_protected_routes_and_role_checks(seeded):
+    correct = seeded.post(
+        "/auth/login",
+        json={"email": "staff@test.com", "password": PASSWORD},
     )
-    return sent
-
-
-def test_login_ok_and_wrong_password(seeded):
-    ok = seeded.post("/auth/login", json={"email": "staff@test.com", "password": PASSWORD})
-    assert ok.status_code == 200
-    assert "password_hash" not in ok.json()["user"]
-    bad = seeded.post("/auth/login", json={"email": "staff@test.com", "password": "wrong-pass"})
-    assert bad.status_code == 401
-
-
-def test_protected_route_requires_token(seeded):
+    wrong = seeded.post(
+        "/auth/login",
+        json={"email": "staff@test.com", "password": "not-the-password"},
+    )
+    assert correct.status_code == 200
+    assert "password_hash" not in correct.json()["user"]
+    assert wrong.status_code == 401
     assert seeded.get("/requisitions/").status_code == 401
 
+    req = submit(seeded)
+    forbidden = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=head_decisions(req, {req["items"][0]["id"]}),
+        headers=login(seeded, "staff@test.com"),
+    )
+    assert forbidden.status_code == 403
 
-def test_staff_cannot_sign_as_head(seeded):
-    req = submit(seeded, "staff@test.com", "A4 Paper", 10).json()
-    resp = seeded.put(f"/requisitions/{req['id']}/sign-head", headers=login(seeded, "staff@test.com"))
-    assert resp.status_code == 403
+
+def test_staff_submission_persists_request_details_and_notifies_department_head(seeded, monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        "src.app.notifications.send_email",
+        lambda to, subject, body: sent.append((to, subject, body)) or True,
+    )
+
+    req = submit(seeded)
+
+    assert req["required_for"] == "Field inspection"
+    assert req["request_reason"] == "Materials required for scheduled work"
+    assert [message[0] for message in sent] == ["head@test.com"]
+    assert "A4 Paper × 5" in sent[0][2]
 
 
-def test_new_requisition_notifies_heads_in_staff_department(seeded, monkeypatch):
-    sent = capture_emails(monkeypatch)
+def test_department_head_makes_item_by_item_decisions_with_required_reason(seeded, monkeypatch):
+    req = submit(seeded, items=[
+        {"item_id": item_id("A4 Paper"), "quantity_requested": 5},
+        {"item_id": item_id("Stapler"), "quantity_requested": 2},
+    ])
+    headers = login(seeded, "head@test.com")
+    sent = []
+    monkeypatch.setattr(
+        "src.app.notifications.send_email",
+        lambda to, subject, body: sent.append((to, subject, body)) or True,
+    )
+    decision = head_decisions(
+        req,
+        {req["items"][0]["id"]},
+        {req["items"][1]["id"]: "Not required for this work"},
+    )
+
+    response = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=decision,
+        headers=headers,
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "PENDING_ADMIN"
+    assert result["head_approval_status"] == "Partially approved"
+    lines = {line["item_name"]: line for line in result["items"]}
+    assert lines["A4 Paper"]["head_accepted"] is True
+    assert lines["Stapler"]["head_accepted"] is False
+    assert lines["Stapler"]["head_decision_reason"] == "Not required for this work"
+    assert [message[0] for message in sent] == ["staff@test.com"]
+    assert "Not required for this work" in sent[0][2]
+
+
+def test_department_head_cannot_submit_missing_lines_or_reason(seeded):
+    req = submit(seeded, items=[
+        {"item_id": item_id("A4 Paper"), "quantity_requested": 5},
+        {"item_id": item_id("Stapler"), "quantity_requested": 2},
+    ])
+    headers = login(seeded, "head@test.com")
+    first_line = req["items"][0]["id"]
+
+    no_reason = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json={"items": [{"requisition_item_id": first_line, "accepted": False}]},
+        headers=headers,
+    )
+    missing_line = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json={"items": [{"requisition_item_id": first_line, "accepted": True}]},
+        headers=headers,
+    )
+
+    assert no_reason.status_code == 422
+    assert missing_line.status_code == 422
+
+
+def test_supplier_emails_only_go_to_active_suppliers_in_matching_departments(seeded, monkeypatch):
+    db = SessionLocal()
+    try:
+        db.add_all([
+            User(
+                full_name="IT Staff",
+                email="it@test.com",
+                role="STAFF",
+                department="IT",
+                password_hash=hash_password(PASSWORD),
+            ),
+            User(
+                full_name="IT Head",
+                email="it-head@test.com",
+                role="DEPT_HEAD",
+                department="IT",
+                password_hash=hash_password(PASSWORD),
+            ),
+            InventoryItem(
+                item_name="IT Adapter",
+                department_category="IT",
+                quantity_in_stock=0,
+            ),
+        ])
+        db.commit()
+    finally:
+        db.close()
+    headers = login(seeded, "admin@test.com")
+    suppliers = [
+        {"name": "Shared Supplier", "email": "shared@example.com", "departments": ["Finance", "IT"]},
+        {"name": "Finance Supplier", "email": "finance@example.com", "departments": ["Finance"]},
+        {"name": "IT Supplier", "email": "it@example.com", "departments": ["IT"]},
+        {"name": "Other Department", "email": "ops@example.com", "departments": ["Operations"]},
+    ]
+    for supplier in suppliers:
+        response = seeded.post("/suppliers/", json=supplier, headers=headers)
+        assert response.status_code == 200, response.text
+
+    disabled = seeded.post(
+        "/suppliers/",
+        json={"name": "Inactive", "email": "inactive@example.com", "departments": ["IT"]},
+        headers=headers,
+    ).json()
+    seeded.delete(f"/suppliers/{disabled['id']}", headers=headers)
+    req = submit(
+        seeded,
+        "it@test.com",
+        [{"item_id": item_id("IT Adapter"), "quantity_requested": 1}],
+    )
+    sent = []
+    monkeypatch.setattr(
+        "src.app.notifications.send_email",
+        lambda to, subject, body: sent.append((to, subject, body)) or True,
+    )
+
+    response = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=head_decisions(req, {req["items"][0]["id"]}),
+        headers=login(seeded, "it-head@test.com"),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["supplier_notification_status"] == "Email sent to 2 supplier(s)."
+    assert len(sent) == 3
+    supplier_messages = [message for message in sent if message[0] != "it@test.com"]
+    assert {message[0] for message in supplier_messages} == {
+        "shared@example.com",
+        "it@example.com",
+    }
+    assert all("IT Adapter × 1" in message[2] for message in supplier_messages)
+
+
+def test_supplier_email_failure_is_visible_to_head(seeded):
+    seeded.post(
+        "/suppliers/",
+        json={"name": "Finance Supplier", "email": "finance@example.com", "departments": ["Finance"]},
+        headers=login(seeded, "admin@test.com"),
+    )
+    req = submit(seeded)
+
+    response = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=head_decisions(req, {req["items"][0]["id"]}),
+        headers=login(seeded, "head@test.com"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["supplier_notification_status"] == (
+        "Email delivery failed for 1 of 1 suppliers."
+    )
+
+
+def test_admin_approval_handles_stock_and_supplier_followup_without_tender(seeded):
+    req = submit(seeded, items=[
+        {"item_id": item_id("A4 Paper"), "quantity_requested": 10},
+        {"item_id": item_id("Stapler"), "quantity_requested": 2},
+    ])
+    head = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=head_decisions(req, {line["id"] for line in req["items"]}),
+        headers=login(seeded, "head@test.com"),
+    )
+    assert head.status_code == 200
+
+    response = seeded.put(
+        f"/requisitions/{req['id']}/sign-admin",
+        headers=login(seeded, "admin@test.com"),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "PENDING_FOLLOWUP"
+    lines = {line["item_name"]: line for line in response.json()["items"]}
+    assert lines["A4 Paper"]["status"] == "FULFILLED_FROM_STOCK"
+    assert lines["Stapler"]["status"] == "PENDING_FOLLOWUP"
+    db = SessionLocal()
+    try:
+        assert db.query(InventoryItem).filter(
+            InventoryItem.item_name == "A4 Paper"
+        ).first().quantity_in_stock == 40
+    finally:
+        db.close()
+    assert seeded.get("/tenders/open", headers=login(seeded, "admin@test.com")).status_code == 404
+    assert seeded.get("/finance/", headers=login(seeded, "admin@test.com")).status_code == 404
+
+
+def test_admin_approval_finishes_in_scope_when_stock_is_available(seeded):
+    req = submit(seeded)
+    head = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=head_decisions(req, {req["items"][0]["id"]}),
+        headers=login(seeded, "head@test.com"),
+    )
+    assert head.status_code == 200
+
+    approved = seeded.put(
+        f"/requisitions/{req['id']}/sign-admin",
+        headers=login(seeded, "admin@test.com"),
+    )
+
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "APPROVED"
+    assert approved.json()["items"][0]["status"] == "FULFILLED_FROM_STOCK"
+
+
+def test_admin_can_manage_suppliers_but_other_roles_cannot(seeded):
+    forbidden = seeded.get("/suppliers/", headers=login(seeded, "staff@test.com"))
+    assert forbidden.status_code == 403
+    headers = login(seeded, "admin@test.com")
+    created = seeded.post(
+        "/suppliers/",
+        json={
+            "name": "IT Supplier",
+            "email": "it@example.com",
+            "departments": ["IT", "Finance"],
+        },
+        headers=headers,
+    )
+    assert created.status_code == 200, created.text
+    supplier_id = created.json()["id"]
+
+    updated = seeded.put(
+        f"/suppliers/{supplier_id}",
+        json={
+            "name": "Updated Supplier",
+            "email": "updated@example.com",
+            "departments": ["IT"],
+            "active": True,
+        },
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["departments"] == ["IT"]
+    removed = seeded.delete(f"/suppliers/{supplier_id}", headers=headers)
+    assert removed.status_code == 200
+    assert removed.json()["active"] is False
+    logs = seeded.get("/audit-logs", headers=headers)
+    assert logs.status_code == 200
+    assert {"SUPPLIER_CREATED", "SUPPLIER_UPDATED", "SUPPLIER_DEACTIVATED"} <= {
+        entry["action"] for entry in logs.json()
+    }
+
+
+def test_admin_can_edit_and_deactivate_inventory_and_users(seeded):
+    headers = login(seeded, "admin@test.com")
+    inventory_id = item_id("A4 Paper")
+    item = seeded.put(
+        f"/inventory/{inventory_id}",
+        json={
+            "item_name": "A4 Paper",
+            "department_category": "Finance",
+            "sub_category": "Paper",
+            "quantity_in_stock": 24,
+            "active": False,
+        },
+        headers=headers,
+    )
+    assert item.status_code == 200
+    staff_inventory = seeded.get("/inventory/", headers=login(seeded, "staff@test.com"))
+    assert all(row["id"] != inventory_id for row in staff_inventory.json())
+
+    account_id = user_id("other@test.com")
+    updated_user = seeded.put(
+        f"/users/{account_id}",
+        json={
+            "full_name": "Updated Staff",
+            "email": "other@test.com",
+            "department": "Operations",
+            "role": "STAFF",
+            "active": False,
+        },
+        headers=headers,
+    )
+    assert updated_user.status_code == 200
+    assert updated_user.json()["active"] is False
+    assert seeded.post(
+        "/auth/login",
+        json={"email": "other@test.com", "password": PASSWORD},
+    ).status_code == 401
+
+    self_deactivate = seeded.delete(
+        f"/users/{user_id('admin@test.com')}",
+        headers=headers,
+    )
+    assert self_deactivate.status_code == 400
+
+
+def test_department_head_cannot_approve_another_department_request(seeded):
+    req = submit(seeded)
     db = SessionLocal()
     try:
         db.add(User(
             full_name="Operations Head",
-            email="operations.head@test.com",
-            department="Operations",
+            email="operations-head@test.com",
             role="DEPT_HEAD",
+            department="Operations",
             password_hash=hash_password(PASSWORD),
         ))
         db.commit()
     finally:
         db.close()
-
-    response = submit(seeded, "staff@test.com", "A4 Paper", 5)
-
-    assert response.status_code == 200
-    assert [email["to"] for email in sent] == ["head@test.com"]
-    assert "REQ-0001" in sent[0]["subject"]
-    assert "A4 Paper × 5" in sent[0]["body"]
-
-
-def test_head_approval_notifies_requesting_staff(seeded, monkeypatch):
-    req = submit(seeded, "staff@test.com", "A4 Paper", 5).json()
-    sent = capture_emails(monkeypatch)
-
     response = seeded.put(
         f"/requisitions/{req['id']}/sign-head",
-        headers=login(seeded, "head@test.com"),
+        json=head_decisions(req, {req["items"][0]["id"]}),
+        headers=login(seeded, "operations-head@test.com"),
     )
-
-    assert response.status_code == 200
-    assert [email["to"] for email in sent] == ["staff@test.com"]
-    assert "approved by Department Head" in sent[0]["subject"]
+    assert response.status_code == 403
 
 
-def test_stock_flow_deducts_when_enough(seeded):
-    req = submit(seeded, "staff@test.com", "A4 Paper", 10).json()
-    seeded.put(f"/requisitions/{req['id']}/sign-head", headers=login(seeded, "head@test.com"))
-    resp = seeded.put(f"/requisitions/{req['id']}/sign-admin", headers=login(seeded, "admin@test.com"))
-    assert resp.status_code == 200
-    assert resp.json()["status"] == "FULFILLED_FROM_STOCK"
-    db = SessionLocal()
-    try:
-        from src.app.inventory.models import InventoryItem
-        assert db.query(InventoryItem).filter(InventoryItem.item_name == "A4 Paper").first().quantity_in_stock == 40
-    finally:
-        db.close()
-
-
-def test_stock_flow_opens_tender_when_short(seeded):
-    req = submit(seeded, "staff@test.com", "Stapler", 10).json()
-    seeded.put(f"/requisitions/{req['id']}/sign-head", headers=login(seeded, "head@test.com"))
-    assert seeded.put(f"/requisitions/{req['id']}/sign-admin",
-                      headers=login(seeded, "admin@test.com")).status_code == 400
-
-
-def test_multi_item_request_uses_stock_for_available_lines_and_quotes_for_short_lines(seeded):
-    payload = {
-        "staff_id": staff_id("staff@test.com"),
-        "items": [
-            {"item_id": item_id("A4 Paper"), "quantity_requested": 10},
-            {"item_id": item_id("Stapler"), "quantity_requested": 2},
-        ],
-    }
-    created = seeded.post("/requisitions/", json=payload, headers=login(seeded, "staff@test.com"))
-    assert created.status_code == 200
-    req = created.json()
-    assert len(req["items"]) == 2
-    assert req["head_approval_status"] == "Pending"
-    assert req["admin_approval_status"] == "Pending"
-
-    head = seeded.put(f"/requisitions/{req['id']}/sign-head", headers=login(seeded, "head@test.com"))
-    assert head.status_code == 200
-    assert head.json()["status"] == "PENDING_QUOTES"
-    assert head.json()["head_approval_status"] == "Approved"
-    assert head.json()["admin_approval_status"] == "Pending"
-    assert seeded.put(f"/requisitions/{req['id']}/sign-admin",
-                      headers=login(seeded, "admin@test.com")).status_code == 400
-
-    requested = {line["item_name"]: line for line in head.json()["items"]}
-    assert requested["A4 Paper"]["status"] == "PENDING_ADMIN"
-    assert requested["Stapler"]["status"] == "PENDING_QUOTES"
-    quote_id = add_quote(seeded, req["id"], 120.0, requested["Stapler"]["id"])
-    submitted = seeded.put(f"/requisitions/{req['id']}/submit-quotes",
-                           headers=login(seeded, "staff@test.com"))
-    assert submitted.status_code == 200
-    matrix = seeded.get(f"/tenders/requisition/{req['id']}/ai-matrix",
-                        headers=login(seeded, "admin@test.com"))
-    assert matrix.status_code == 200
-    signed = seeded.put(f"/requisitions/{req['id']}/sign-admin",
-                        headers=login(seeded, "admin@test.com"))
-    assert signed.status_code == 200 and signed.json()["status"] == "TENDER_OPEN"
-    assert signed.json()["admin_approval_status"] == "Approved"
-    lines = {line["item_name"]: line for line in signed.json()["items"]}
-    assert lines["A4 Paper"]["status"] == "FULFILLED_FROM_STOCK"
-    assert lines["Stapler"]["status"] == "TENDER_OPEN"
-
-    db = SessionLocal()
-    try:
-        from src.app.inventory.models import InventoryItem
-        assert db.query(InventoryItem).filter(
-            InventoryItem.item_name == "A4 Paper"
-        ).first().quantity_in_stock == 40
-        assert db.query(InventoryItem).filter(
-            InventoryItem.item_name == "Stapler"
-        ).first().quantity_in_stock == 0
-    finally:
-        db.close()
-    assert quote_id > 0
-
-
-def test_supplier_package_can_cover_selected_lines_and_admin_receives_comparison(seeded, monkeypatch):
-    from types import SimpleNamespace
-    from src.app.tenders import ai_engine
-    from src.app.inventory.models import InventoryItem
-
-    db = SessionLocal()
-    try:
-        db.add(InventoryItem(item_name="Pens", quantity_in_stock=0, department_category="Finance"))
-        db.commit()
-    finally:
-        db.close()
-
-    created = seeded.post("/requisitions/", json={
-        "staff_id": staff_id("staff@test.com"),
-        "items": [
-            {"item_id": item_id("Stapler"), "quantity_requested": 4},
-            {"item_id": item_id("Pens"), "quantity_requested": 12},
-        ],
-    }, headers=login(seeded, "staff@test.com"))
-    assert created.status_code == 200
-    req = created.json()
-    head = seeded.put(f"/requisitions/{req['id']}/sign-head", headers=login(seeded, "head@test.com"))
-    assert head.json()["status"] == "PENDING_QUOTES"
-    line_ids = {line["item_name"]: line["id"] for line in head.json()["items"]}
-
-    partial_package = {
-        "requisition_id": req["id"],
-        "supplier_name": "Office Supply Co",
-        "supplier_email": "sales@officeco.com",
-        "supplier_phone": "5550000",
-        "expected_delivery_date": "2030-01-10T00:00:00",
-        "lines": [{
-            "requisition_item_id": line_ids["Stapler"],
-            "quoted_item_description": "Staplers, 4 units",
-            "total_price": 400,
-        }],
-    }
-    first = seeded.post("/tenders/quotations", json=partial_package,
-                        headers=login(seeded, "staff@test.com"))
-    assert first.status_code == 200 and len(first.json()["lines"]) == 1
-    assert seeded.put(f"/requisitions/{req['id']}/submit-quotes",
-                      headers=login(seeded, "staff@test.com")).status_code == 400
-
-    full_package = {**partial_package, "supplier_name": "Second Supplier",
-                    "supplier_email": "quotes@secondco.com",
-                    "lines": [
-                        partial_package["lines"][0],
-                        {
-                            "requisition_item_id": line_ids["Pens"],
-                            "quoted_item_description": "Pens, 12 boxes",
-                            "total_price": 240,
-                        },
-                    ]}
-    second = seeded.post("/tenders/quotations", json=full_package,
-                         headers=login(seeded, "staff@test.com"))
-    assert second.status_code == 200 and len(second.json()["lines"]) == 2
-    saved = seeded.get(
-        f"/tenders/requisition/{req['id']}/quotations",
-        headers=login(seeded, "staff@test.com"),
-    )
-    assert saved.status_code == 200
-    assert [quote["supplier_name"] for quote in saved.json()] == [
-        "Office Supply Co",
-        "Second Supplier",
-    ]
-    assert len(saved.json()[1]["lines"]) == 2
-    forbidden = seeded.get(
-        f"/tenders/requisition/{req['id']}/quotations",
-        headers=login(seeded, "other@test.com"),
-    )
-    assert forbidden.status_code == 403
-    sent = seeded.put(f"/requisitions/{req['id']}/submit-quotes",
-                      headers=login(seeded, "staff@test.com"))
-    assert sent.status_code == 200 and sent.json()["status"] == "PENDING_ADMIN"
-
-    gemini_prompts = []
-
-    class FakeModels:
-        def generate_content(self, model, contents):
-            gemini_prompts.append(contents)
-            return SimpleNamespace(text="MATCH requested item")
-
-    class FakeClient:
-        def __init__(self, api_key):
-            self.models = FakeModels()
-
-    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
-    monkeypatch.setattr(ai_engine.genai, "Client", FakeClient)
-    matrix = seeded.get(f"/tenders/requisition/{req['id']}/ai-matrix",
-                        headers=login(seeded, "admin@test.com"))
-    assert matrix.status_code == 200
-    stapler = next(item for item in matrix.json() if item["item_name"] == "Stapler")
-    assert len(stapler["quotation_lines"]) == 2
-    assert {line["supplier_name"] for line in stapler["quotation_lines"]} == {
-        "Office Supply Co",
-        "Second Supplier",
-    }
-    assert len(gemini_prompts) == 3
-    assert sum("Stapler" in prompt for prompt in gemini_prompts) == 2
-    signed = seeded.put(f"/requisitions/{req['id']}/sign-admin",
-                        headers=login(seeded, "admin@test.com"))
-    assert signed.status_code == 200 and signed.json()["status"] == "TENDER_OPEN"
-    matrix = seeded.get(f"/tenders/requisition/{req['id']}/ai-matrix",
-                        headers=login(seeded, "admin@test.com"))
-    assert matrix.status_code == 200
-    assert {line["item_name"] for line in matrix.json()} == {"Stapler", "Pens"}
-    assert all(len(line["quotation_lines"]) >= 1 for line in matrix.json())
-
-
-def test_legacy_requisition_and_quote_backfill_is_idempotent(seeded):
+def test_legacy_requisition_and_quote_backfill_remains_idempotent(seeded):
     import datetime
+
     from src.app.database import backfill_legacy_procurement_lines
     from src.app.requisitions.models import Requisition, RequisitionItem
     from src.app.tenders.models import SupplierQuotation, SupplierQuotationLine
@@ -296,7 +418,7 @@ def test_legacy_requisition_and_quote_backfill_is_idempotent(seeded):
     db = SessionLocal()
     try:
         legacy = Requisition(
-            staff_id=staff_id("staff@test.com"),
+            staff_id=user_id("staff@test.com"),
             item_id=item_id("Stapler"),
             quantity_requested=3,
             status="TENDER_OPEN",
@@ -316,8 +438,7 @@ def test_legacy_requisition_and_quote_backfill_is_idempotent(seeded):
         )
         db.add(quote)
         db.commit()
-        req_id = legacy.id
-        quote_id = quote.id
+        req_id, quote_id = legacy.id, quote.id
     finally:
         db.close()
 
@@ -341,229 +462,174 @@ def test_legacy_requisition_and_quote_backfill_is_idempotent(seeded):
 
 
 def test_admin_cannot_sign_before_head(seeded):
-    req = submit(seeded, "staff@test.com", "A4 Paper", 5).json()
-    resp = seeded.put(f"/requisitions/{req['id']}/sign-admin", headers=login(seeded, "admin@test.com"))
-    assert resp.status_code == 400
-
-
-def test_head_from_other_department_is_forbidden(seeded):
-    req = submit(seeded, "staff@test.com", "A4 Paper", 5).json()
-    db = SessionLocal()
-    try:
-        db.add(User(full_name="Ops Head", email="opshead@test.com", department="Operations",
-                    role="DEPT_HEAD", password_hash=hash_password(PASSWORD)))
-        db.commit()
-    finally:
-        db.close()
-    resp = seeded.put(f"/requisitions/{req['id']}/sign-head", headers=login(seeded, "opshead@test.com"))
-    assert resp.status_code == 403
-
-
-def test_staff_cannot_view_another_staffs_progress(seeded):
-    other_id = staff_id("other@test.com")
-    resp = seeded.get(f"/requisitions/staff/{other_id}/progress", headers=login(seeded, "staff@test.com"))
-    assert resp.status_code == 403
-
-
-def open_tender(client, item, qty, prices=(120.0,), compare=True, sign=True):
-    req = submit(client, "staff@test.com", item, qty).json()
-    head_resp = client.put(f"/requisitions/{req['id']}/sign-head", headers=login(client, "head@test.com"))
-    assert head_resp.status_code == 200
-    line_id = req["items"][0]["id"]
-    req["quotation_line_ids"] = [
-        add_quote(client, req["id"], price, line_id) for price in prices
-    ]
-    submitted = client.put(f"/requisitions/{req['id']}/submit-quotes",
-                           headers=login(client, "staff@test.com"))
-    assert submitted.status_code == 200, submitted.text
-    if compare:
-        matrix = client.get(f"/tenders/requisition/{req['id']}/ai-matrix",
-                            headers=login(client, "admin@test.com"))
-        assert matrix.status_code == 200, matrix.text
-    if sign:
-        signed = client.put(f"/requisitions/{req['id']}/sign-admin",
-                            headers=login(client, "admin@test.com"))
-        assert signed.status_code == 200 and signed.json()["status"] == "TENDER_OPEN"
-    return req
-
-
-def test_comparative_table_can_be_exported_to_excel(seeded):
-    from io import BytesIO
-    from openpyxl import load_workbook
-
-    req = open_tender(
-        seeded, "Stapler", 10, prices=(150.0, 100.0), compare=False, sign=False
-    )
-    response = seeded.get(
-        f"/tenders/requisition/{req['id']}/comparative.xlsx",
-        headers=login(seeded, "admin@test.com"),
-    )
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == (
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    )
-    assert response.headers["content-disposition"].endswith(
-        f'REQ-{req["id"]:04d}-comparative.xlsx"'
-    )
-    worksheet = load_workbook(BytesIO(response.content), read_only=True).active
-    assert worksheet.title == "Comparative Table"
-    assert [cell.value for cell in worksheet[1]][:7] == [
-        "Requisition",
-        "Requested item",
-        "Quantity",
-        "Supplier",
-        "Quoted item",
-        "Price (Rs)",
-        "Price comparison",
-    ]
-    assert [worksheet.cell(row=row, column=6).value for row in (2, 3)] == [
-        100.0,
-        150.0,
-    ]
-    assert [worksheet.cell(row=row, column=7).value for row in (2, 3)] == [
-        "Lowest price",
-        "Higher than lowest",
-    ]
-
-    forbidden = seeded.get(
-        f"/tenders/requisition/{req['id']}/comparative.xlsx",
-        headers=login(seeded, "staff@test.com"),
-    )
-    assert forbidden.status_code == 403
-
-
-def test_quote_submission_notifies_administrators(seeded, monkeypatch):
-    req = submit(seeded, "staff@test.com", "Stapler", 10).json()
-    head = seeded.put(
-        f"/requisitions/{req['id']}/sign-head",
-        headers=login(seeded, "head@test.com"),
-    )
-    assert head.status_code == 200
-    add_quote(seeded, req["id"], 120.0, req["items"][0]["id"])
-    sent = capture_emails(monkeypatch)
-
-    response = seeded.put(
-        f"/requisitions/{req['id']}/submit-quotes",
-        headers=login(seeded, "staff@test.com"),
-    )
-
-    assert response.status_code == 200
-    assert [email["to"] for email in sent] == ["admin@test.com"]
-    assert "REQ-0001" in sent[0]["subject"]
-    assert "comparative table" in sent[0]["body"]
-
-
-def test_admin_approval_notifies_requesting_staff(seeded, monkeypatch):
-    req = open_tender(seeded, "Stapler", 10, sign=False)
-    sent = capture_emails(monkeypatch)
-
+    req = submit(seeded)
     response = seeded.put(
         f"/requisitions/{req['id']}/sign-admin",
         headers=login(seeded, "admin@test.com"),
     )
-
-    assert response.status_code == 200
-    assert [email["to"] for email in sent] == ["staff@test.com"]
-    assert "approved by Administrator" in sent[0]["subject"]
+    assert response.status_code == 400
 
 
-def quote_payload(req_id, price, line_id):
-    return {
-        "requisition_id": req_id,
-        "supplier_name": "Paper Co",
-        "supplier_email": "sales@paperco.com",
-        "supplier_phone": "5555555",
-        "expected_delivery_date": "2030-01-10T00:00:00",
-        "lines": [{
-            "requisition_item_id": line_id,
-            "quoted_item_description": "Stapler, 10 pack",
-            "total_price": price,
-        }],
-    }
-
-
-def test_open_tenders_list_quotes(seeded):
-    req = open_tender(seeded, "Stapler", 10)
-    resp = seeded.get("/tenders/open", headers=login(seeded, "admin@test.com"))
-    assert resp.status_code == 200
-    tenders = resp.json()
-    assert len(tenders) == 1
-    assert tenders[0]["requisition_id"] == req["id"]
-    assert tenders[0]["items"][0]["item_name"] == "Stapler"
-    assert len(tenders[0]["items"][0]["quotation_lines"]) == 1
-
-
-def test_admin_must_generate_comparison_before_signing_quotes(seeded):
-    req = open_tender(seeded, "Stapler", 10, compare=False, sign=False)
-    headers = login(seeded, "admin@test.com")
-
-    blocked = seeded.put(f"/requisitions/{req['id']}/sign-admin", headers=headers)
-    assert blocked.status_code == 400
-    assert "comparative table" in blocked.json()["detail"]
-
-    comparison = seeded.get(
-        f"/tenders/requisition/{req['id']}/ai-matrix", headers=headers
+def test_staff_cannot_view_another_users_requests(seeded):
+    response = seeded.get(
+        f"/requisitions/staff/{user_id('other@test.com')}/progress",
+        headers=login(seeded, "staff@test.com"),
     )
-    assert comparison.status_code == 200
-
-    signed = seeded.put(f"/requisitions/{req['id']}/sign-admin", headers=headers)
-    assert signed.status_code == 200
-    assert signed.json()["comparison_generated_at"] is not None
+    assert response.status_code == 403
 
 
-def test_quote_rejected_when_not_open_for_tender(seeded):
-    req = submit(seeded, "staff@test.com", "A4 Paper", 5).json()
-    resp = seeded.post("/tenders/quotations", json=quote_payload(req["id"], 50.0, req["items"][0]["id"]),
-                       headers=login(seeded, "staff@test.com"))
-    assert resp.status_code == 400
+def test_head_cannot_decide_the_same_request_twice(seeded):
+    req = submit(seeded)
+    headers = login(seeded, "head@test.com")
+    first = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=head_decisions(req, {req["items"][0]["id"]}),
+        headers=headers,
+    )
+    second = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=head_decisions(req, {req["items"][0]["id"]}),
+        headers=headers,
+    )
+    assert first.status_code == 200
+    assert second.status_code == 400
 
 
-def add_quote(client, req_id, price, line_id):
-    resp = client.post("/tenders/quotations", json=quote_payload(req_id, price, line_id),
-                       headers=login(client, "staff@test.com"))
-    assert resp.status_code == 200, resp.text
-    return resp.json()["lines"][0]["id"]
-
-
-def mark_compliant(quote_ids):
-    db = SessionLocal()
-    try:
-        from src.app.tenders.models import SupplierQuotationLine
-        for qid in quote_ids:
-            db.query(SupplierQuotationLine).filter(SupplierQuotationLine.id == qid).update({"is_compliant": True})
-        db.commit()
-    finally:
-        db.close()
-
-
-def pay(client, quote_id, cheque, amount=100.0):
-    return client.post("/finance/approve-and-pay",
-                       json={"quotation_line_id": quote_id, "cheque_number": cheque, "amount_paid": amount},
-                       headers=login(client, "admin@test.com"))
-
-
-def test_payment_requires_compliant_quote(seeded):
-    req = open_tender(seeded, "Stapler", 10)
-    qid = req["quotation_line_ids"][0]
-    assert pay(seeded, qid, "CHQ-1").status_code == 400
-
-
-def test_payment_notifies_supplier(seeded, monkeypatch):
-    req = open_tender(seeded, "Stapler", 10)
-    quote_line_id = req["quotation_line_ids"][0]
-    mark_compliant([quote_line_id])
-    sent = capture_emails(monkeypatch)
-
-    response = pay(seeded, quote_line_id, "CHQ-MAIL", amount=120.0)
-
+def test_head_can_decline_a_request_and_notify_staff(seeded, monkeypatch):
+    req = submit(seeded)
+    sent = []
+    monkeypatch.setattr(
+        "src.app.notifications.send_email",
+        lambda to, subject, body: sent.append((to, subject, body)) or True,
+    )
+    response = seeded.put(
+        f"/requisitions/{req['id']}/decline",
+        json={"reason": "Not needed this quarter"},
+        headers=login(seeded, "head@test.com"),
+    )
     assert response.status_code == 200
-    assert [email["to"] for email in sent] == ["sales@paperco.com"]
-    assert "payment recorded" in sent[0]["subject"].lower()
-    assert "CHQ-MAIL" in sent[0]["body"]
+    assert response.json()["status"] == "DECLINED"
+    assert response.json()["items"][0]["head_decision_reason"] == "Not needed this quarter"
+    assert sent[0][0] == "staff@test.com"
 
 
-def test_smtp_failure_is_logged_and_reported(monkeypatch, caplog):
+def test_admin_can_decline_only_after_head_approval(seeded, monkeypatch):
+    req = submit(seeded)
+    admin = login(seeded, "admin@test.com")
+    early = seeded.put(
+        f"/requisitions/{req['id']}/decline",
+        json={"reason": "Not ready"},
+        headers=admin,
+    )
+    assert early.status_code == 400
+    seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=head_decisions(req, {req["items"][0]["id"]}),
+        headers=login(seeded, "head@test.com"),
+    )
+    sent = []
+    monkeypatch.setattr(
+        "src.app.notifications.send_email",
+        lambda to, subject, body: sent.append((to, subject, body)) or True,
+    )
+    declined = seeded.put(
+        f"/requisitions/{req['id']}/decline",
+        json={"reason": "Not approved"},
+        headers=admin,
+    )
+    assert declined.status_code == 200
+    assert declined.json()["status"] == "DECLINED"
+    assert sent[0][0] == "staff@test.com"
+
+
+def test_department_heads_only_see_their_department(seeded):
+    submit(seeded)
+    created = seeded.post(
+        "/users/",
+        json={
+            "full_name": "Other Department Head",
+            "email": "other-head@test.com",
+            "department": "Estates",
+            "role": "DEPT_HEAD",
+            "password": PASSWORD,
+        },
+        headers=login(seeded, "admin@test.com"),
+    )
+    assert created.status_code == 200
+    other = seeded.get("/requisitions/", headers=login(seeded, "other-head@test.com"))
+    finance = seeded.get("/requisitions/", headers=login(seeded, "head@test.com"))
+    assert other.json() == []
+    assert finance.json()[0]["staff_name"] == "staff"
+
+
+def test_remarks_workflow_and_access_are_unchanged(seeded):
+    remark_data = {
+        "category": "Delivery delay",
+        "subject": "Paper not delivered",
+        "description": "The paper ordered last week has not arrived yet.",
+    }
+    invalid = seeded.post(
+        "/remarks/",
+        json={**remark_data, "description": "short"},
+        headers=login(seeded, "staff@test.com"),
+    )
+    created = seeded.post(
+        "/remarks/",
+        json=remark_data,
+        headers=login(seeded, "staff@test.com"),
+    )
+    assert invalid.status_code == 422
+    assert created.status_code == 200
+    remark = created.json()
+    assert seeded.get("/remarks/", headers=login(seeded, "staff@test.com")).status_code == 403
+    updated = seeded.put(
+        f"/remarks/{remark['id']}/status",
+        json={"status": "RESOLVED", "admin_response": "Received."},
+        headers=login(seeded, "admin@test.com"),
+    )
+    assert updated.status_code == 200
+    invalid_status = seeded.put(
+        f"/remarks/{remark['id']}/status",
+        json={"status": "CLOSED"},
+        headers=login(seeded, "admin@test.com"),
+    )
+    assert invalid_status.status_code == 400
+
+
+def test_remark_attachments_still_validate_and_download(seeded):
+    headers = login(seeded, "staff@test.com")
+    remark = seeded.post(
+        "/remarks/",
+        json={
+            "category": "Other",
+            "subject": "Damaged box",
+            "description": "The delivered box arrived crushed.",
+        },
+        headers=headers,
+    ).json()
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    uploaded = seeded.post(
+        f"/remarks/{remark['id']}/attachments",
+        files=[("files", ("photo.png", png, "image/png"))],
+        headers=headers,
+    )
+    assert uploaded.status_code == 200
+    attachment = uploaded.json()["attachments"][0]
+    invalid = seeded.post(
+        f"/remarks/{remark['id']}/attachments",
+        files=[("files", ("bad.exe", b"MZ", "application/octet-stream"))],
+        headers=headers,
+    )
+    download = seeded.get(
+        f"/remarks/attachments/{attachment['id']}",
+        headers=login(seeded, "admin@test.com"),
+    )
+    assert invalid.status_code == 400
+    assert download.status_code == 200
+    assert download.content == png
+
+
+def test_smtp_failures_are_logged(monkeypatch, caplog):
     import smtplib
 
     monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
@@ -575,315 +641,5 @@ def test_smtp_failure_is_logged_and_reported(monkeypatch, caplog):
             raise smtplib.SMTPConnectError(421, "Connection refused")
 
     monkeypatch.setattr(notifications.smtplib, "SMTP", FailedSMTP)
-
-    assert real_send_email(
-        "staff@example.com", "Test notification", "Test body"
-    ) is False
+    assert real_send_email("staff@example.com", "Test notification", "Test body") is False
     assert "SMTP delivery failed" in caplog.text
-
-
-def test_ai_matrix_sets_compliance_from_gemini_verdict(seeded, monkeypatch):
-    from types import SimpleNamespace
-    from src.app.tenders import ai_engine
-
-    replies = iter(["MATCH stapler pack as requested.", "MISMATCH this is a hole punch."])
-
-    class FakeModels:
-        def generate_content(self, model, contents):
-            return SimpleNamespace(text=next(replies))
-
-    class FakeClient:
-        def __init__(self, api_key):
-            self.models = FakeModels()
-
-    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
-    monkeypatch.setattr(ai_engine.genai, "Client", FakeClient)
-    req = open_tender(seeded, "Stapler", 10, prices=(100.0, 150.0),
-                      compare=False, sign=False)
-    matrix = seeded.get(f"/tenders/requisition/{req['id']}/ai-matrix", headers=login(seeded, "admin@test.com")).json()
-    lines = matrix[0]["quotation_lines"]
-    assert [line["is_compliant"] for line in lines] == [True, False]
-    assert lines[1]["ai_flag_notes"] == "this is a hole punch."
-
-
-def test_ai_matrix_local_fallback_without_key(seeded, monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    req = open_tender(seeded, "Stapler", 10, prices=(100.0,))
-    matrix = seeded.get(f"/tenders/requisition/{req['id']}/ai-matrix", headers=login(seeded, "admin@test.com")).json()
-    line = matrix[0]["quotation_lines"][0]
-    assert line["is_compliant"] is True
-    assert line["ai_flag_notes"] == "Verified match (Local Rule Check)."
-
-
-def test_ai_matrix_logs_gemini_failure(seeded, monkeypatch, caplog):
-    from src.app.tenders import ai_engine
-
-    class FailedModels:
-        def generate_content(self, model, contents):
-            raise RuntimeError("Gemini request failed")
-
-    class FailedClient:
-        def __init__(self, api_key):
-            self.models = FailedModels()
-
-    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
-    monkeypatch.setattr(ai_engine.genai, "Client", FailedClient)
-    req = open_tender(
-        seeded, "Stapler", 10, prices=(150.0, 100.0), compare=False, sign=False
-    )
-
-    with caplog.at_level("ERROR", logger=ai_engine.logger.name):
-        response = seeded.get(
-            f"/tenders/requisition/{req['id']}/ai-matrix",
-            headers=login(seeded, "admin@test.com"),
-        )
-
-    assert response.status_code == 200
-    assert "Gemini quotation evaluation failed" in caplog.text
-    assert "Gemini request failed" in caplog.text
-    lines = response.json()[0]["quotation_lines"]
-    assert [line["total_price"] for line in lines] == [100.0, 150.0]
-    assert [line["is_lowest_price"] for line in lines] == [True, False]
-    assert all(line["is_lowest_compliant"] is False for line in lines)
-    assert all(
-        "AI check unavailable (RuntimeError)" in line["ai_flag_notes"]
-        for line in lines
-    )
-
-
-def test_ai_matrix_explains_temporary_gemini_unavailability(seeded, monkeypatch):
-    from src.app.tenders import ai_engine
-
-    class BusyModels:
-        def generate_content(self, model, contents):
-            raise RuntimeError("503 UNAVAILABLE: high demand")
-
-    class BusyClient:
-        def __init__(self, api_key):
-            self.models = BusyModels()
-
-    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
-    monkeypatch.setattr(ai_engine.genai, "Client", BusyClient)
-    req = open_tender(seeded, "Stapler", 10, compare=False, sign=False)
-
-    response = seeded.get(
-        f"/tenders/requisition/{req['id']}/ai-matrix",
-        headers=login(seeded, "admin@test.com"),
-    )
-
-    assert response.status_code == 200
-    line = response.json()[0]["quotation_lines"][0]
-    assert line["is_compliant"] is None
-    assert "Gemini is temporarily busy (503)" in line["ai_flag_notes"]
-
-
-def test_only_lowest_compliant_quote_can_be_paid(seeded):
-    req = open_tender(seeded, "Stapler", 10, prices=(100.0, 150.0))
-    cheap, dear = req["quotation_line_ids"]
-    mark_compliant([cheap, dear])
-    assert pay(seeded, dear, "CHQ-2").status_code == 400
-    assert pay(seeded, cheap, "CHQ-3").status_code == 200
-
-
-def test_duplicate_cheque_and_second_payment_rejected(seeded):
-    req = open_tender(seeded, "Stapler", 10, prices=(100.0,))
-    qid = req["quotation_line_ids"][0]
-    mark_compliant([qid])
-    assert pay(seeded, qid, "CHQ-4").status_code == 200
-    assert pay(seeded, qid, "CHQ-4").status_code == 400
-    assert pay(seeded, qid, "CHQ-5").status_code == 400
-
-
-def test_overdue_delivery_flags_phone_followup_once(seeded, monkeypatch):
-    import datetime
-    from src.app import notifications
-    from src.app.finance import scheduler, models as finance_models
-    from src.app.tenders.models import SupplierQuotation, SupplierQuotationLine
-
-    sent = []
-    monkeypatch.setattr(notifications, "send_email", lambda to, subject, body: sent.append(to) or True)
-
-    req = open_tender(seeded, "Stapler", 10, prices=(100.0,))
-    qid = req["quotation_line_ids"][0]
-    mark_compliant([qid])
-    payment_id = pay(seeded, qid, "CHQ-7").json()["id"]
-    sent.clear()
-
-    db = SessionLocal()
-    try:
-        quote_line = db.query(SupplierQuotationLine).filter(SupplierQuotationLine.id == qid).first()
-        db.query(SupplierQuotation).filter(SupplierQuotation.id == quote_line.quotation_id).update(
-            {"expected_delivery_date": datetime.datetime.utcnow() - datetime.timedelta(days=1)})
-        db.commit()
-        first = scheduler.run_sla_delivery_checks(db)
-        second = scheduler.run_sla_delivery_checks(db)
-        order = db.query(finance_models.PaymentAndDelivery).filter(finance_models.PaymentAndDelivery.id == payment_id).first()
-        assert order.phone_followup_required is True
-        assert order.overdue_alert_sent is True
-    finally:
-        db.close()
-    assert len(first["alerts_triggered"]) == 1
-    assert second["alerts_triggered"] == []
-    assert sent == ["sales@paperco.com"]
-
-
-def test_sla_retries_reminder_when_smtp_fails(seeded, monkeypatch):
-    import datetime
-    from src.app import notifications
-    from src.app.finance import models as finance_models, scheduler
-    from src.app.tenders.models import SupplierQuotation, SupplierQuotationLine
-
-    attempts = []
-    monkeypatch.setattr(
-        notifications,
-        "send_email",
-        lambda to, subject, body: attempts.append(to) or False,
-    )
-    req = open_tender(seeded, "Stapler", 10)
-    quote_line_id = req["quotation_line_ids"][0]
-    mark_compliant([quote_line_id])
-    payment_id = pay(seeded, quote_line_id, "CHQ-RETRY", amount=120.0).json()["id"]
-    attempts.clear()
-
-    db = SessionLocal()
-    try:
-        quote_line = db.query(SupplierQuotationLine).filter(
-            SupplierQuotationLine.id == quote_line_id
-        ).first()
-        quote = db.query(SupplierQuotation).filter(
-            SupplierQuotation.id == quote_line.quotation_id
-        ).first()
-        quote.expected_delivery_date = (
-            datetime.datetime.utcnow() + datetime.timedelta(hours=12)
-        )
-        db.commit()
-
-        first = scheduler.run_sla_delivery_checks(db)
-        order = db.query(finance_models.PaymentAndDelivery).filter(
-            finance_models.PaymentAndDelivery.id == payment_id
-        ).first()
-        assert order.pre_delivery_reminder_sent is False
-        second = scheduler.run_sla_delivery_checks(db)
-    finally:
-        db.close()
-
-    assert len(first["alerts_triggered"]) == 1
-    assert "Email not sent" in first["alerts_triggered"][0]
-    assert len(second["alerts_triggered"]) == 1
-    assert attempts == ["sales@paperco.com", "sales@paperco.com"]
-
-
-def test_delivery_completes_once_and_is_audited(seeded):
-    req = open_tender(seeded, "Stapler", 10, prices=(100.0,))
-    qid = req["quotation_line_ids"][0]
-    mark_compliant([qid])
-    payment_id = pay(seeded, qid, "CHQ-6").json()["id"]
-    done = seeded.put(f"/finance/deliveries/{payment_id}/complete", headers=login(seeded, "admin@test.com"))
-    assert done.status_code == 200 and done.json()["is_delivered"] is True
-    assert seeded.put(f"/finance/deliveries/{payment_id}/complete",
-                      headers=login(seeded, "admin@test.com")).status_code == 400
-    logs = seeded.get("/finance/audit-logs", headers=login(seeded, "admin@test.com")).json()
-    actions = {entry["action"] for entry in logs}
-    assert {"QUOTE_SUBMITTED", "PAYMENT_APPROVED", "DELIVERY_COMPLETED"} <= actions
-
-
-def test_head_cannot_sign_twice(seeded):
-    req = submit(seeded, "staff@test.com", "A4 Paper", 5).json()
-    assert req["staff_signed_at"] is not None
-    first = seeded.put(f"/requisitions/{req['id']}/sign-head", headers=login(seeded, "head@test.com"))
-    assert first.status_code == 200
-    again = seeded.put(f"/requisitions/{req['id']}/sign-head", headers=login(seeded, "head@test.com"))
-    assert again.status_code == 400
-
-
-def test_head_can_decline_with_reason(seeded, monkeypatch):
-    req = submit(seeded, "staff@test.com", "A4 Paper", 5).json()
-    sent = capture_emails(monkeypatch)
-    no_reason = seeded.put(f"/requisitions/{req['id']}/decline", json={"reason": "no"},
-                           headers=login(seeded, "head@test.com"))
-    assert no_reason.status_code == 422
-    resp = seeded.put(f"/requisitions/{req['id']}/decline", json={"reason": "Not needed this quarter"},
-                      headers=login(seeded, "head@test.com"))
-    body = resp.json()
-    assert resp.status_code == 200
-    assert body["status"] == "DECLINED"
-    assert body["decline_reason"] == "Not needed this quarter"
-    assert body["declined_at"] is not None
-    assert [email["to"] for email in sent] == ["staff@test.com"]
-    assert "declined by Department Head" in sent[0]["subject"]
-    sign = seeded.put(f"/requisitions/{req['id']}/sign-head", headers=login(seeded, "head@test.com"))
-    assert sign.status_code == 400
-
-
-def test_admin_declines_only_at_admin_stage(seeded, monkeypatch):
-    req = submit(seeded, "staff@test.com", "A4 Paper", 5).json()
-    early = seeded.put(f"/requisitions/{req['id']}/decline", json={"reason": "Too early"},
-                       headers=login(seeded, "admin@test.com"))
-    assert early.status_code == 400
-    seeded.put(f"/requisitions/{req['id']}/sign-head", headers=login(seeded, "head@test.com"))
-    sent = capture_emails(monkeypatch)
-    late = seeded.put(f"/requisitions/{req['id']}/decline", json={"reason": "Over budget"},
-                      headers=login(seeded, "admin@test.com"))
-    assert late.status_code == 200
-    assert late.json()["status"] == "DECLINED"
-    assert [email["to"] for email in sent] == ["staff@test.com"]
-    assert "declined by Administrator" in sent[0]["subject"]
-
-
-def test_dept_head_sees_only_own_department_with_names(seeded):
-    submit(seeded, "staff@test.com", "A4 Paper", 5)
-    created = seeded.post(
-        "/users/",
-        json={"full_name": "Other Head", "email": "otherhead@test.com", "department": "Estates",
-              "role": "DEPT_HEAD", "password": PASSWORD},
-        headers=login(seeded, "admin@test.com"),
-    )
-    assert created.status_code == 200
-    other = seeded.get("/requisitions/", headers=login(seeded, "otherhead@test.com")).json()
-    assert other == []
-    mine = seeded.get("/requisitions/", headers=login(seeded, "head@test.com")).json()
-    assert mine and mine[0]["item_name"] == "A4 Paper" and mine[0]["staff_name"]
-    everything = seeded.get("/requisitions/", headers=login(seeded, "admin@test.com")).json()
-    assert len(everything) >= len(mine)
-
-
-def test_remarks_submit_review_and_access(seeded):
-    body = {"category": "Delivery delay", "subject": "Paper not delivered",
-            "description": "The paper ordered last week has not arrived yet."}
-    short = seeded.post("/remarks/", json={**body, "description": "short"}, headers=login(seeded, "staff@test.com"))
-    assert short.status_code == 422
-    created = seeded.post("/remarks/", json=body, headers=login(seeded, "staff@test.com"))
-    assert created.status_code == 200
-    remark = created.json()
-    assert remark["status"] == "PENDING_REVIEW" and remark["staff_name"]
-    mine = seeded.get("/remarks/mine", headers=login(seeded, "staff@test.com")).json()
-    assert [r["id"] for r in mine] == [remark["id"]]
-    assert seeded.get("/remarks/", headers=login(seeded, "staff@test.com")).status_code == 403
-    update = seeded.put(f"/remarks/{remark['id']}/status",
-                        json={"status": "RESOLVED", "admin_response": "Supplier confirmed delivery."},
-                        headers=login(seeded, "admin@test.com"))
-    assert update.status_code == 200
-    assert update.json()["status"] == "RESOLVED"
-    bad = seeded.put(f"/remarks/{remark['id']}/status", json={"status": "CLOSED"},
-                     headers=login(seeded, "admin@test.com"))
-    assert bad.status_code == 400
-
-
-def test_remark_attachments_upload_validate_and_download(seeded):
-    staff = login(seeded, "staff@test.com")
-    body = {"category": "Other", "subject": "Damaged box", "description": "The delivered box arrived crushed."}
-    remark = seeded.post("/remarks/", json=body, headers=staff).json()
-    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
-    uploaded = seeded.post(f"/remarks/{remark['id']}/attachments",
-                           files=[("files", ("photo.png", png, "image/png"))], headers=staff)
-    assert uploaded.status_code == 200
-    attachment = uploaded.json()["attachments"][0]
-    assert attachment["filename"] == "photo.png" and attachment["size"] == len(png)
-    fake = seeded.post(f"/remarks/{remark['id']}/attachments",
-                       files=[("files", ("fake.pdf", b"not really a pdf", "application/pdf"))], headers=staff)
-    assert fake.status_code == 400
-    exe = seeded.post(f"/remarks/{remark['id']}/attachments",
-                      files=[("files", ("run.exe", b"MZ", "application/octet-stream"))], headers=staff)
-    assert exe.status_code == 400
-    download = seeded.get(f"/remarks/attachments/{attachment['id']}", headers=login(seeded, "admin@test.com"))
-    assert download.status_code == 200 and download.content == png

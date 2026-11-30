@@ -88,7 +88,7 @@ def get_current_user(
     if payload is None:
         raise unauthorized
     user = db.query(User).filter(User.id == payload["sub"]).first()
-    if user is None:
+    if user is None or not user.active:
         raise unauthorized
     return user
 

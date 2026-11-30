@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import List, Optional
 from datetime import datetime
 
@@ -13,6 +13,8 @@ class RequisitionCreate(BaseModel):
     items: List[RequisitionItemCreate] = Field(default_factory=list)
     item_id: Optional[int] = None
     quantity_requested: Optional[int] = Field(default=None, gt=0)
+    required_for: Optional[str] = Field(default=None, max_length=255)
+    request_reason: Optional[str] = Field(default=None, max_length=1000)
 
 
 class RequisitionItemResponse(BaseModel):
@@ -20,15 +22,34 @@ class RequisitionItemResponse(BaseModel):
     item_id: int
     quantity_requested: int
     status: str
+    head_accepted: Optional[bool] = None
     item_name: Optional[str] = None
     department_category: Optional[str] = None
     quotation_count: int = 0
+    head_decision_reason: Optional[str] = None
 
     class Config:
         from_attributes = True
 
 class DeclineRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=255)
+
+
+class HeadItemDecision(BaseModel):
+    requisition_item_id: int
+    accepted: bool
+    reason: Optional[str] = Field(default=None, max_length=255)
+
+    @model_validator(mode="after")
+    def require_decline_reason(self):
+        if not self.accepted and not (self.reason and self.reason.strip()):
+            raise ValueError("A reason is required for each declined item")
+        return self
+
+
+class HeadDecisionRequest(BaseModel):
+    items: List[HeadItemDecision] = Field(min_length=1)
+
 
 class RequisitionResponse(BaseModel):
     id: int
@@ -50,6 +71,9 @@ class RequisitionResponse(BaseModel):
     staff_name: Optional[str] = None
     department: Optional[str] = None
     item_name: Optional[str] = None
+    required_for: Optional[str] = None
+    request_reason: Optional[str] = None
+    supplier_notification_status: Optional[str] = None
     items: List[RequisitionItemResponse] = Field(default_factory=list)
     head_approval_status: str = "Pending"
     admin_approval_status: str = "Pending"

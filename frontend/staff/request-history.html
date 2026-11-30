@@ -22,7 +22,7 @@
           <div class="card stat-inline"><strong id="cAll">–</strong><span>All requests</span></div>
           <div class="card stat-inline"><strong class="amber" id="cPending">–</strong><span>Pending review</span></div>
           <div class="card stat-inline"><strong id="cApproved">–</strong><span>Approved</span></div>
-          <div class="card stat-inline"><strong id="cFulfilled">–</strong><span>Fulfilled</span></div>
+          <div class="card stat-inline"><strong id="cFollowup">–</strong><span>Supplier follow-up</span></div>
           <div class="card stat-inline"><strong class="red" id="cDeclined">–</strong><span>Declined</span></div>
         </div>
 
@@ -45,7 +45,7 @@
                 <option value="">Status: All statuses</option>
                 <option value="pending">Pending review</option>
                 <option value="approved">Approved</option>
-                <option value="fulfilled">Fulfilled</option>
+                <option value="followup">Supplier follow-up</option>
                 <option value="declined">Declined</option>
               </select>
               <span class="trail" data-icon="chevron-down"></span>
@@ -150,7 +150,7 @@
         document.getElementById("cAll").textContent = mine.length;
         document.getElementById("cPending").textContent = count("pending");
         document.getElementById("cApproved").textContent = count("approved");
-        document.getElementById("cFulfilled").textContent = count("fulfilled");
+        document.getElementById("cFollowup").textContent = count("followup");
         document.getElementById("cDeclined").textContent = count("declined");
         applyFilters();
       } catch (error) {

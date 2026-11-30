@@ -150,10 +150,11 @@
       const submitBtn = document.getElementById("submitBtn");
       submitBtn.disabled = true;
       try {
-        // Required for and reason are validated but not sent: the requisitions table has no columns for them yet.
         const created = await api.post("/requisitions/", {
           staff_id: me.id,
           items: requestedItems,
+          required_for: requiredFor,
+          request_reason: reason,
         });
         showNotice(notice, "success", `Request ${requestRef(created.id)} submitted.`);
         requestItems.innerHTML = "";

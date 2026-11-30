@@ -10,10 +10,10 @@ from src.app.database import get_db
 from src.app.inventory import models as inventory_models
 from src.app.requisitions import models, schemas
 from src.app.security import get_current_user, require_roles
-from src.app.tenders import models as tender_models
+from src.app.suppliers import models as supplier_models
 from src.app.users import models as user_models
 
-router = APIRouter(prefix="/requisitions", tags=["Requisitions & 3-Tier Signatures"])
+router = APIRouter(prefix="/requisitions", tags=["Requisitions & Approvals"])
 logger = logging.getLogger("mcia.requisitions")
 
 
@@ -57,12 +57,98 @@ def _send_staff_email(db: Session, req: models.Requisition, subject: str, body: 
     notifications.send_email(staff.email, subject, body)
 
 
-def _send_admin_email(db: Session, subject: str, body: str):
-    admins = db.query(user_models.User).filter(user_models.User.role == "ADMIN").all()
-    if not admins:
-        logger.error("No Administrator recipients configured for %s", subject)
-    for admin in admins:
-        notifications.send_email(admin.email, subject, body)
+def _send_suppliers_for_accepted_lines(
+    db: Session,
+    req: models.Requisition,
+    staff: user_models.User,
+    accepted_lines: List[models.RequisitionItem],
+) -> str:
+    supplier_rows = (
+        db.query(supplier_models.Supplier)
+        .join(supplier_models.SupplierDepartment)
+        .filter(supplier_models.Supplier.active.is_(True))
+        .distinct()
+        .all()
+    )
+    department_key = staff.department.strip().casefold()
+    suppliers = [
+        supplier for supplier in supplier_rows
+        if any(row.department.strip().casefold() == department_key for row in supplier.departments)
+    ]
+    if not suppliers:
+        logger.error(
+            "No active suppliers configured for department %s (requisition %s)",
+            staff.department,
+            req.id,
+        )
+        return "No active suppliers are configured for this department."
+
+    accepted_items = []
+    for line in accepted_lines:
+        item = db.query(inventory_models.InventoryItem).filter(
+            inventory_models.InventoryItem.id == line.item_id
+        ).first()
+        accepted_items.append(
+            f"{item.item_name if item else f'Item #{line.item_id}'} × {line.quantity_requested}"
+        )
+    ref = f"REQ-{req.id:04d}"
+    body = (
+        f"Supplier request {ref}\n"
+        f"Department: {staff.department}\n"
+        f"Requested by: {staff.full_name}\n"
+        f"Required for: {req.required_for or 'Not specified'}\n"
+        f"Specifications: {req.request_reason or 'Not specified'}\n"
+        f"Approved items: {'; '.join(accepted_items)}\n"
+        "Please contact the requester to follow up on these items."
+    )
+    failed = []
+    for supplier in suppliers:
+        if not notifications.send_email(
+            supplier.email,
+            f"Supplier request {ref} - {staff.department}",
+            body,
+        ):
+            failed.append(supplier.email)
+    if failed:
+        logger.error(
+            "Supplier notification failed for requisition %s: %s",
+            req.id,
+            ", ".join(failed),
+        )
+        return f"Email delivery failed for {len(failed)} of {len(suppliers)} suppliers."
+    return f"Email sent to {len(suppliers)} supplier(s)."
+
+
+def _head_decision_status(lines: List[models.RequisitionItem]) -> str:
+    accepted = sum(
+        line.head_accepted is True or (line.head_accepted is None and line.status == "PENDING_ADMIN")
+        for line in lines
+    )
+    declined = sum(
+        line.head_accepted is False or (line.head_accepted is None and line.status == "DECLINED")
+        for line in lines
+    )
+    if accepted and declined:
+        return "Partially approved"
+    if accepted:
+        return "Approved"
+    if declined:
+        return "Declined"
+    return "Pending"
+
+
+def _staff_decision_message(lines: List[models.RequisitionItem], item_names: dict) -> str:
+    outcomes = []
+    for line in lines:
+        name = item_names.get(line.item_id, f"Item #{line.item_id}")
+        if line.status == "DECLINED":
+            outcomes.append(
+                f"Declined: {name} × {line.quantity_requested} "
+                f"(Reason: {line.head_decision_reason})"
+            )
+        else:
+            outcomes.append(f"Accepted: {name} × {line.quantity_requested}")
+    return "; ".join(outcomes)
 
 
 @router.post("/", response_model=schemas.RequisitionResponse)
@@ -93,6 +179,8 @@ def submit_requisition(
         raise HTTPException(status_code=404, detail="One or more stationery items were not found")
     for line in requested_items:
         item = inventory_by_id[line.item_id]
+        if not item.active:
+            raise HTTPException(status_code=404, detail=f"{item.item_name} is no longer available")
         if current.department.strip().lower() != item.department_category.strip().lower():
             raise HTTPException(status_code=400, detail=f"{item.item_name} is not available to your department")
 
@@ -101,6 +189,8 @@ def submit_requisition(
         staff_id=current.id,
         item_id=first.item_id,
         quantity_requested=first.quantity_requested,
+        required_for=req.required_for.strip() if req.required_for else None,
+        request_reason=req.request_reason.strip() if req.request_reason else None,
         staff_signed=True,
         staff_signed_at=datetime.datetime.utcnow(),
         status="PENDING_HEAD",
@@ -124,7 +214,10 @@ def submit_requisition(
     ref = f"REQ-{new_req.id:04d}"
     body = (
         f"New requisition {ref} from {current.full_name} ({current.department}): "
-        f"{_item_summary(db, new_req)}. Please sign in to review."
+        f"{_item_summary(db, new_req)}. "
+        f"Required for: {new_req.required_for or 'Not specified'}. "
+        f"Specifications: {new_req.request_reason or 'Not specified'}. "
+        "Please sign in to review."
     )
     heads = db.query(user_models.User).filter(user_models.User.role == "DEPT_HEAD").all()
     matching_heads = [
@@ -148,6 +241,7 @@ def submit_requisition(
 @router.put("/{req_id}/sign-head", response_model=schemas.RequisitionResponse)
 def department_head_sign(
     req_id: int,
+    decision: schemas.HeadDecisionRequest,
     db: Session = Depends(get_db),
     head: user_models.User = Depends(require_roles("DEPT_HEAD")),
 ):
@@ -161,88 +255,62 @@ def department_head_sign(
         raise HTTPException(status_code=400, detail=f"Requisition is {req.status}, not awaiting Department Head approval")
 
     requested_items = _request_items(db, req, create_legacy=True)
-    needs_quotes = False
+    decisions = {item.requisition_item_id: item for item in decision.items}
+    line_ids = {line.id for line in requested_items}
+    if len(decisions) != len(decision.items) or set(decisions) != line_ids:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide exactly one decision for every requested item",
+        )
     for line in requested_items:
-        item = db.query(inventory_models.InventoryItem).filter(
-            inventory_models.InventoryItem.id == line.item_id
-        ).first()
-        if not item:
-            raise HTTPException(status_code=404, detail=f"Stationery item {line.item_id} not found")
-        if item.quantity_in_stock < line.quantity_requested:
-            line.status = "PENDING_QUOTES"
-            needs_quotes = True
-        else:
-            line.status = "PENDING_ADMIN"
+        item_decision = decisions[line.id]
+        line.head_accepted = item_decision.accepted
+        line.status = "PENDING_ADMIN" if item_decision.accepted else "DECLINED"
+        line.head_decision_reason = (
+            None if item_decision.accepted else item_decision.reason.strip()
+        )
 
     req.head_signed = True
     req.head_signed_at = datetime.datetime.utcnow()
-    req.status = "PENDING_QUOTES" if needs_quotes else "PENDING_ADMIN"
-    log_action(db, req.id, "HEAD_SIGNED")
+    accepted_lines = [line for line in requested_items if line.status == "PENDING_ADMIN"]
+    rejected_lines = [line for line in requested_items if line.status == "DECLINED"]
+    if accepted_lines:
+        req.status = "PENDING_ADMIN"
+    else:
+        req.status = "DECLINED"
+        req.declined_at = datetime.datetime.utcnow()
+        req.declined_by_role = "DEPT_HEAD"
+        req.decline_reason = "All requested items were declined"
+    log_action(
+        db,
+        req.id,
+        "HEAD_DECISION",
+        f"{len(accepted_lines)} accepted; {len(rejected_lines)} declined",
+    )
     db.commit()
     db.refresh(req)
     ref = f"REQ-{req.id:04d}"
+    item_names = {
+        item.id: item.item_name
+        for item in db.query(inventory_models.InventoryItem).filter(
+            inventory_models.InventoryItem.id.in_([line.item_id for line in requested_items])
+        ).all()
+    }
     _send_staff_email(
         db,
         req,
-        f"Requisition {ref} approved by Department Head",
-        f"Your requisition {ref} was approved by the Department Head. "
-        f"Status: {req.status}. Items: {_item_summary(db, req)}.",
+        f"Department Head decision for {ref}",
+        f"The Department Head reviewed your request. "
+        f"{_staff_decision_message(requested_items, item_names)}",
     )
-    return enrich(db, [req])[0]
-
-
-@router.put("/{req_id}/submit-quotes", response_model=schemas.RequisitionResponse)
-def submit_quotes_to_admin(
-    req_id: int,
-    db: Session = Depends(get_db),
-    current: user_models.User = Depends(require_roles("STAFF")),
-):
-    req = db.query(models.Requisition).filter(models.Requisition.id == req_id).with_for_update().first()
-    if not req:
-        raise HTTPException(status_code=404, detail="Requisition not found")
-    if req.staff_id != current.id:
-        raise HTTPException(status_code=403, detail="Staff can only submit quotations for their own request")
-    if req.status != "PENDING_QUOTES":
-        raise HTTPException(status_code=400, detail="This request is not waiting for staff quotations")
-
-    pending_lines = [
-        line for line in _request_items(db, req, create_legacy=True)
-        if line.status == "PENDING_QUOTES"
-    ]
-    missing = []
-    for line in pending_lines:
-        count = db.query(tender_models.SupplierQuotationLine).filter(
-            tender_models.SupplierQuotationLine.requisition_item_id == line.id
-        ).count()
-        if count == 0:
-            item = db.query(inventory_models.InventoryItem).filter(
-                inventory_models.InventoryItem.id == line.item_id
-            ).first()
-            missing.append(item.item_name if item else f"Item #{line.item_id}")
-    if missing:
-        raise HTTPException(
-            status_code=400,
-            detail="Add at least one supplier quotation for each out-of-stock line: " + ", ".join(missing),
-        )
-
-    req.status = "PENDING_ADMIN"
-    req.comparison_generated_at = None
-    for line in _request_items(db, req):
-        if line.status == "PENDING_QUOTES":
-            line.status = "PENDING_ADMIN"
-    log_action(db, req.id, "QUOTES_SUBMITTED_TO_ADMIN")
-    db.commit()
-    db.refresh(req)
-    staff = db.query(user_models.User).filter(user_models.User.id == req.staff_id).first()
-    staff_name = staff.full_name if staff else f"Staff #{req.staff_id}"
-    department = staff.department if staff else "Unknown department"
-    ref = f"REQ-{req.id:04d}"
-    body = (
-        f"{staff_name} ({department}) submitted supplier quotations for {ref}. "
-        f"Items: {_item_summary(db, req)}. Please review the comparative table."
-    )
-    _send_admin_email(db, f"Quotes submitted for {ref}", body)
-    return enrich(db, [req])[0]
+    supplier_status = None
+    if accepted_lines:
+        supplier_status = _send_suppliers_for_accepted_lines(db, req, staff, accepted_lines)
+        req.supplier_notification_status = supplier_status
+        db.commit()
+        db.refresh(req)
+    response = enrich(db, [req])[0]
+    return response
 
 
 @router.put("/{req_id}/decline", response_model=schemas.RequisitionResponse)
@@ -272,6 +340,9 @@ def decline_requisition(
     req.decline_reason = body.reason.strip()
     for line in _request_items(db, req, create_legacy=True):
         line.status = "DECLINED"
+        if role == "DEPT_HEAD":
+            line.head_accepted = False
+            line.head_decision_reason = req.decline_reason
     log_action(db, req.id, "DECLINED", f"{role}: {req.decline_reason}")
     db.commit()
     db.refresh(req)
@@ -304,57 +375,34 @@ def admin_sign_and_check_stock(
         raise HTTPException(status_code=400, detail="Administrator has already signed this request")
 
     requested_items = _request_items(db, req, create_legacy=True)
+    accepted_lines = [line for line in requested_items if line.status == "PENDING_ADMIN"]
+    if not accepted_lines:
+        raise HTTPException(status_code=400, detail="No items remain for Administrator approval")
+
     stock_by_line = {}
-    missing_quotes = []
-    for line in requested_items:
+    for line in accepted_lines:
         item = db.query(inventory_models.InventoryItem).filter(
             inventory_models.InventoryItem.id == line.item_id
         ).with_for_update().first()
         if not item:
             raise HTTPException(status_code=404, detail=f"Stationery item {line.item_id} not found")
         stock_by_line[line.id] = item
-        if item.quantity_in_stock < line.quantity_requested:
-            has_quote = db.query(tender_models.SupplierQuotationLine.id).filter(
-                tender_models.SupplierQuotationLine.requisition_item_id == line.id
-            ).first()
-            if not has_quote:
-                missing_quotes.append(line)
-
-    if missing_quotes:
-        for line in missing_quotes:
-            line.status = "PENDING_QUOTES"
-        req.status = "PENDING_QUOTES"
-        db.commit()
-        db.refresh(req)
-        return enrich(db, [req])[0]
-
-    has_quotations = any(
-        db.query(tender_models.SupplierQuotationLine.id).filter(
-            tender_models.SupplierQuotationLine.requisition_item_id == line.id
-        ).first()
-        for line in requested_items
-    )
-    if has_quotations and not req.comparison_generated_at:
-        raise HTTPException(
-            status_code=400,
-            detail="Generate the comparative table before Administrator approval",
-        )
 
     req.head_signed = True
     req.admin_signed = True
     req.admin_signed_at = datetime.datetime.utcnow()
-    has_tender = False
-    for line in requested_items:
+    needs_followup = False
+    for line in accepted_lines:
         item = stock_by_line[line.id]
         if item.quantity_in_stock >= line.quantity_requested:
             item.quantity_in_stock -= line.quantity_requested
             line.status = "FULFILLED_FROM_STOCK"
             log_action(db, req.id, "STOCK_DEDUCTED", f"{line.quantity_requested} x {item.item_name}")
         else:
-            line.status = "TENDER_OPEN"
-            has_tender = True
-            log_action(db, req.id, "TENDER_OPENED", f"Insufficient stock for {item.item_name}")
-    req.status = "TENDER_OPEN" if has_tender else "FULFILLED_FROM_STOCK"
+            line.status = "PENDING_FOLLOWUP"
+            needs_followup = True
+            log_action(db, req.id, "FOLLOWUP_REQUIRED", f"Insufficient stock for {item.item_name}")
+    req.status = "PENDING_FOLLOWUP" if needs_followup else "APPROVED"
     log_action(db, req.id, "ADMIN_SIGNED")
     db.commit()
     db.refresh(req)
@@ -406,17 +454,16 @@ def enrich(db: Session, reqs: List[models.Requisition]) -> List[dict]:
             data["items"] = []
             for line in request_items:
                 item = item_by_id.get(line.item_id)
-                quotation_count = db.query(tender_models.SupplierQuotationLine.id).filter(
-                    tender_models.SupplierQuotationLine.requisition_item_id == line.id
-                ).count()
                 data["items"].append({
                     "id": line.id,
                     "item_id": line.item_id,
                     "quantity_requested": line.quantity_requested,
                     "status": line.status,
+                    "head_accepted": line.head_accepted,
                     "item_name": item.item_name if item else None,
                     "department_category": item.department_category if item else None,
-                    "quotation_count": quotation_count,
+                    "quotation_count": 0,
+                    "head_decision_reason": line.head_decision_reason,
                 })
         else:
             item = item_by_id.get(req.item_id)
@@ -425,16 +472,19 @@ def enrich(db: Session, reqs: List[models.Requisition]) -> List[dict]:
                 "item_id": req.item_id,
                 "quantity_requested": req.quantity_requested,
                 "status": req.status,
+                "head_accepted": None,
                 "item_name": item.item_name if item else None,
                 "department_category": item.department_category if item else None,
+                "head_decision_reason": None,
             }]
         first = data["items"][0]
         data["item_name"] = first["item_name"]
         data["staff_name"] = staff.full_name if staff else None
         data["department"] = staff.department if staff else None
+        line_head_status = _head_decision_status(request_items) if request_items else "Pending"
         data["head_approval_status"] = (
-            "Declined" if req.declined_by_role == "DEPT_HEAD"
-            else "Approved" if req.head_signed
+            "Declined" if req.declined_by_role == "DEPT_HEAD" and req.status == "DECLINED"
+            else line_head_status if req.head_signed
             else "Pending"
         )
         data["admin_approval_status"] = (

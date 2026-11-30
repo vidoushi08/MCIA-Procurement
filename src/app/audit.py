@@ -5,7 +5,7 @@ from src.app.database import Base
 
 
 class AuditLog(Base):
-    """Append-only record of payments, quotations and deliveries. No update or delete endpoints exist."""
+    """Append-only record of administrative and workflow actions."""
     __tablename__ = "audit_logs"
 
     id = Column(Integer, primary_key=True, index=True)

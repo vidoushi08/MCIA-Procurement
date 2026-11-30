@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MCIA Supplier quotations</title>
+  <title>MCIA Supplier follow-up</title>
   <link rel="stylesheet" href="../assets/css/styles.css">
 </head>
 <body>
@@ -12,182 +12,17 @@
       <main class="main">
         <div class="page-head">
           <div>
-            <h1>Supplier quotations</h1>
-            <p>After your department head approves a request, collect supplier quotes for the out-of-stock items and send them to Admin.</p>
+            <h1>Supplier follow-up</h1>
+            <p>Supplier quotations and comparative tables are outside the current workflow.</p>
           </div>
         </div>
-        <div class="notice" id="notice"></div>
-        <div id="quoteRequests"></div>
+        <div class="card card-body">
+          <p>When your Department Head accepts items, matching active suppliers are notified by email. Track each item's decision and any stock follow-up in Request History.</p>
+          <a class="btn btn-primary" href="request-history.html">Open request history</a>
+        </div>
       </main>
     </div>
   </div>
-
-  <script src="../assets/js/api.js"></script>
   <script src="staff.js"></script>
-  <script>
-    const notice = document.getElementById("notice");
-    const requestContainer = document.getElementById("quoteRequests");
-    let currentStaff;
-
-    function formatQuoteMoney(value) {
-      return `Rs ${Number(value).toLocaleString("en-GB", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`;
-    }
-
-    function renderQuoteRequest(req) {
-      const lines = req.items.filter((item) => item.status === "PENDING_QUOTES");
-      const allQuoted = lines.every((item) => item.quotation_count > 0);
-      const savedPackages = req.quotation_packages.length
-        ? req.quotation_packages.map((quote) => `
-          <div class="quote-line-entry">
-            <strong>${escapeHtml(quote.supplier_name)} · ${formatQuoteMoney(quote.total_price)}</strong>
-            <div class="item-sub">${escapeHtml(quote.supplier_email)} · ${escapeHtml(quote.supplier_phone)} · expected ${formatDate(quote.expected_delivery_date)}</div>
-            ${quote.lines.map((line) => `
-              <div class="item-sub">${escapeHtml(line.item_name || "Unknown item")}: ${escapeHtml(line.quoted_item_description)} · ${formatQuoteMoney(line.total_price)}</div>
-            `).join("")}
-          </div>`).join("")
-        : `<p class="item-sub">No supplier packages saved yet. Saved packages will appear here before you send them to Admin.</p>`;
-      const lineFields = lines.map((item) => `
-        <div class="quote-line-entry">
-          <label class="quote-line-choice">
-            <input type="checkbox" class="quote-line-select" value="${item.id}">
-            <span>${escapeHtml(item.item_name || "Unknown item")} × ${item.quantity_requested}</span>
-          </label>
-          <div class="form-row">
-            <div class="field">
-              <label for="desc-${req.id}-${item.id}">Quoted item description *</label>
-              <input class="input quote-line-description" id="desc-${req.id}-${item.id}" data-item-id="${item.id}" value="${escapeHtml(item.item_name || "")}">
-            </div>
-            <div class="field">
-              <label for="price-${req.id}-${item.id}">Total price for this line (Rs) *</label>
-              <input class="input quote-line-price" id="price-${req.id}-${item.id}" data-item-id="${item.id}" type="number" min="0.01" step="0.01">
-            </div>
-          </div>
-          <div class="item-sub">${item.quotation_count} quotation(s) recorded for this item line</div>
-        </div>`).join("");
-
-      return `<section class="card quotation-request" data-request-id="${req.id}">
-        <div class="card-head">
-          <div>
-            <h2>${requestRef(req.id)} · Supplier quotation package</h2>
-            <p>${requestItemsCell(lines)}</p>
-          </div>
-          <span class="pill pending">Waiting for quotations</span>
-        </div>
-        <div class="card-body">
-          <h3>Saved supplier quotations (${req.quotation_packages.length})</h3>
-          ${savedPackages}
-        </div>
-        <form class="quote-package-form" data-request-id="${req.id}">
-          <div class="card-body">
-            <div class="form-row">
-              <div class="field"><label>Supplier name *</label><input class="input supplier-name" required></div>
-              <div class="field"><label>Supplier email *</label><input class="input supplier-email" type="email" required></div>
-            </div>
-            <div class="form-row">
-              <div class="field"><label>Supplier phone *</label><input class="input supplier-phone" required></div>
-              <div class="field"><label>Expected delivery *</label><input class="input delivery-date" type="datetime-local" required></div>
-            </div>
-            <h3>Items covered by this supplier quote</h3>
-            ${lineFields}
-          </div>
-          <div class="card-foot">
-            <span>Each save records one supplier package. To compare the same item from another supplier, save another package and select that item again. Review the saved packages, then send all quotes to Admin; you cannot add quotes after sending.</span>
-            <div class="quote-actions">
-              <button class="btn btn-primary" type="submit">Save supplier quote</button>
-              <button class="btn send-to-admin" type="button" data-request-id="${req.id}" ${allQuoted ? "" : "disabled"}>Send all saved quotes to Admin</button>
-            </div>
-          </div>
-        </form>
-      </section>`;
-    }
-
-    async function loadQuoteRequests() {
-      const requests = await api.get(`/requisitions/staff/${currentStaff.id}/progress`);
-      const pending = requests.filter((req) => req.status === "PENDING_QUOTES");
-      const requestsWithQuotes = await Promise.all(pending.map(async (req) => ({
-        ...req,
-        quotation_packages: await api.get(`/tenders/requisition/${req.id}/quotations`),
-      })));
-      requestContainer.innerHTML = requestsWithQuotes.length
-        ? requestsWithQuotes.map(renderQuoteRequest).join("")
-        : `<div class="card card-body">No requests are waiting for quotations. Requests appear here after Head approval when one or more items need supplier quotes.</div>`;
-      wireQuoteForms();
-    }
-
-    function wireQuoteForms() {
-      requestContainer.querySelectorAll(".quote-package-form").forEach((form) => {
-        form.addEventListener("submit", async (event) => {
-          event.preventDefault();
-          if (!form.reportValidity()) return;
-          const selected = [...form.querySelectorAll(".quote-line-select:checked")];
-          if (!selected.length) {
-            showNotice(notice, "error", "Select at least one item line covered by this supplier quote.");
-            return;
-          }
-          const lines = selected.map((checkbox) => {
-            const itemId = checkbox.value;
-            const description = form.querySelector(`.quote-line-description[data-item-id="${itemId}"]`).value.trim();
-            const totalPrice = Number(form.querySelector(`.quote-line-price[data-item-id="${itemId}"]`).value);
-            return { requisition_item_id: Number(itemId), quoted_item_description: description, total_price: totalPrice };
-          });
-          if (lines.some((line) => !line.quoted_item_description || !Number.isFinite(line.total_price) || line.total_price <= 0)) {
-            showNotice(notice, "error", "Enter a quoted description and positive price for each selected item.");
-            return;
-          }
-
-          const button = form.querySelector('button[type="submit"]');
-          button.disabled = true;
-          try {
-            const saved = await api.post("/tenders/quotations", {
-              requisition_id: Number(form.dataset.requestId),
-              supplier_name: form.querySelector(".supplier-name").value.trim(),
-              supplier_email: form.querySelector(".supplier-email").value.trim(),
-              supplier_phone: form.querySelector(".supplier-phone").value.trim(),
-              expected_delivery_date: form.querySelector(".delivery-date").value,
-              lines,
-            });
-            await loadQuoteRequests();
-            showNotice(
-              notice,
-              "success",
-              `Saved ${saved.lines.length} quoted line(s) from ${saved.supplier_name}. Save other suppliers before sending all quotes to Admin.`
-            );
-          } catch (error) {
-            showNotice(notice, "error", error.message);
-          } finally {
-            button.disabled = false;
-          }
-        });
-      });
-
-      requestContainer.querySelectorAll(".send-to-admin").forEach((button) => {
-        button.addEventListener("click", async () => {
-          button.disabled = true;
-          try {
-            await api.put(`/requisitions/${button.dataset.requestId}/submit-quotes`);
-            await loadQuoteRequests();
-            showNotice(notice, "success", "Quotations sent to Admin for review and comparative table.");
-          } catch (error) {
-            showNotice(notice, "error", error.message);
-            button.disabled = false;
-          }
-        });
-      });
-    }
-
-    (async () => {
-      try {
-        currentStaff = await loadCurrentStaff();
-        if (!currentStaff) return;
-        renderShell("quotes", "Supplier quotations");
-        await loadQuoteRequests();
-      } catch (error) {
-        showNotice(notice, "error", `Could not load quotation requests: ${error.message}`);
-      }
-    })();
-  </script>
 </body>
 </html>

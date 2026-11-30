@@ -16,8 +16,14 @@ class UserCreate(UserBase):
     password: Optional[str] = Field(default=None, min_length=8)
 
 
+class UserUpdate(UserBase):
+    active: bool = True
+    password: Optional[str] = Field(default=None, min_length=8)
+
+
 class UserResponse(UserBase):
     id: int
+    active: bool = True
 
     class Config:
         from_attributes = True

@@ -39,6 +39,7 @@ const api = {
   get: (path) => apiRequest(path),
   post: (path, data) => apiRequest(path, { method: "POST", body: JSON.stringify(data) }),
   put: (path, data) => apiRequest(path, { method: "PUT", body: data === undefined ? undefined : JSON.stringify(data) }),
+  delete: (path) => apiRequest(path, { method: "DELETE" }),
   upload: (path, formData) => apiRequest(path, { method: "POST", body: formData }),
   async download(path) {
     const token = session.token();

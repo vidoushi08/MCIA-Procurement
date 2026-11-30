@@ -20,6 +20,9 @@ class Requisition(Base):
     decline_reason = Column(String(255), nullable=True)
     declined_by_role = Column(String(20), nullable=True)
     comparison_generated_at = Column(DateTime, nullable=True)
+    required_for = Column(String(255), nullable=True)
+    request_reason = Column(String(1000), nullable=True)
+    supplier_notification_status = Column(String(255), nullable=True)
 
     status = Column(String(50), default="PENDING_HEAD")
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
@@ -33,6 +36,8 @@ class RequisitionItem(Base):
     item_id = Column(Integer, ForeignKey("inventory_items.id"), nullable=False)
     quantity_requested = Column(Integer, nullable=False)
     status = Column(String(50), default="PENDING_HEAD", nullable=False)
+    head_accepted = Column(Boolean, nullable=True)
+    head_decision_reason = Column(String(255), nullable=True)
 
 
 class RequisitionAuditLog(Base):

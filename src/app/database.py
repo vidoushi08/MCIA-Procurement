@@ -15,13 +15,24 @@ Base = declarative_base()
 
 # create_all does not add columns to existing tables, so add newer columns here.
 MISSING_COLUMNS = {
-    "users": {"password_hash": "VARCHAR(255) NULL"},
+    "users": {
+        "password_hash": "VARCHAR(255) NULL",
+        "active": "BOOLEAN NOT NULL DEFAULT TRUE",
+    },
+    "inventory_items": {"active": "BOOLEAN NOT NULL DEFAULT TRUE"},
     "requisitions": {
         "staff_signed_at": "DATETIME NULL",
         "declined_at": "DATETIME NULL",
         "decline_reason": "VARCHAR(255) NULL",
         "declined_by_role": "VARCHAR(20) NULL",
         "comparison_generated_at": "DATETIME NULL",
+        "required_for": "VARCHAR(255) NULL",
+        "request_reason": "VARCHAR(1000) NULL",
+        "supplier_notification_status": "VARCHAR(255) NULL",
+    },
+    "requisition_items": {
+        "head_accepted": "BOOLEAN NULL",
+        "head_decision_reason": "VARCHAR(255) NULL",
     },
     "supplier_quotations": {"is_compliant": "BOOLEAN NULL"},
     "payment_and_delivery": {

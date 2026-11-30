@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String
+from sqlalchemy import Boolean, Column, Integer, String
 from src.app.database import Base
 
 class InventoryItem(Base):
@@ -9,3 +9,4 @@ class InventoryItem(Base):
     department_category = Column(String(100), nullable=False)
     sub_category = Column(String(100), nullable=True)
     quantity_in_stock = Column(Integer, default=0, nullable=False)
+    active = Column(Boolean, default=True, nullable=False)

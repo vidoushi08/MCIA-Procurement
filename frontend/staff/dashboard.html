@@ -35,9 +35,9 @@
             <div class="stat-note">Awaiting fulfilment</div>
           </div>
           <div class="card stat">
-            <div class="stat-top">Fulfilled <span data-icon="box"></span></div>
-            <div class="stat-num" id="statFulfilled">–</div>
-            <div class="stat-note">Materials received</div>
+            <div class="stat-top">Supplier follow-up <span data-icon="send"></span></div>
+            <div class="stat-num" id="statFollowup">–</div>
+            <div class="stat-note">Accepted items short on stock</div>
           </div>
         </div>
 
@@ -71,11 +71,11 @@
         </div>
 
         <h2 class="section-title">Latest request progress</h2>
-        <p class="section-sub">Where your most recent request is in the approval and payment flow.</p>
+        <p class="section-sub">Where your most recent request is in the approval and supplier follow-up flow.</p>
         <div class="card card-body" id="tracker" style="margin-bottom:36px"></div>
 
         <h2 class="section-title">Recent requests</h2>
-        <p class="section-sub">Your latest activity, scoped to your own requests.</p>
+        <p class="section-sub">Your latest request activity and supplier follow-up status.</p>
         <div class="card table-card">
           <table>
             <thead>
@@ -113,7 +113,7 @@
         document.getElementById("statAll").textContent = mine.length;
         document.getElementById("statPending").textContent = count((r) => statusGroup(r.status) === "pending");
         document.getElementById("statApproved").textContent = count((r) => statusGroup(r.status) === "approved");
-        document.getElementById("statFulfilled").textContent = count((r) => statusGroup(r.status) === "fulfilled");
+        document.getElementById("statFollowup").textContent = count((r) => r.status === "PENDING_FOLLOWUP");
 
         const rows = mine.slice(0, 5).map((r) => `
           <tr>

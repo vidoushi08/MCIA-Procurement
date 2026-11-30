@@ -2,52 +2,54 @@
 
 ## Overview
 
-The MCIA procurement system is a FastAPI backend with a MySQL database (SQLite is used only by the tests) and a static HTML/CSS/JavaScript frontend. The frontend calls the API over HTTP with a bearer token.
+The application is a FastAPI backend with a MySQL database (SQLite is used in tests) and a static HTML/CSS/JavaScript frontend. The frontend calls the API over HTTP using bearer tokens.
 
 ```
 frontend/ (static, port 5500)  --HTTP/JSON-->  src/app (FastAPI, port 8000)  -->  MySQL
-                                                   |-- Gemini API (quotation checks, optional)
-                                                   |-- SMTP (notifications, optional)
+                                                   |-- SMTP (workflow notifications)
 ```
 
-## Backend modules (`src/app/`)
+## Active backend modules (`src/app/`)
 
 | Module | Responsibility |
 | --- | --- |
-| `main.py` | App wiring, CORS for localhost and 127.0.0.1, router registration, and the SLA loop started in the lifespan hook. |
-| `database.py` | Loads `config/.env`, creates the SQLAlchemy engine, adds missing columns, and idempotently backfills legacy one-item requisitions/quotations into line tables. |
-| `security.py` | PBKDF2-SHA256 password hashing, HMAC-signed bearer tokens (8 hour TTL), and the `require_roles` dependency. |
-| `auth/`, `users/` | Login, `/auth/me`, and user management (ADMIN). |
-| `inventory/` | Stationery items and stock levels. |
-| `requisitions/` | Multi-item requests, Head/Admin approvals, quotation handoff, decline, and per-line stock/tender status. List and progress endpoints are scoped to the caller. |
-| `tenders/` | Staff-submitted supplier packages with selected item lines, open tenders, comparative tables, and per-line compliance checks (`ai_engine.py`). |
-| `finance/` | Per-tender-line approve-and-pay, deliveries, SLA checks (`scheduler.py`), and the audit log view. |
-| `remarks/` | Staff remarks, admin responses, and attachments (PDF/JPG/PNG, stored in the database, max 5 per remark, 10 MB each). |
-| `audit.py`, `notifications.py` | Audit trail writes, and SMTP email (logs instead of sending when SMTP is not configured). |
+| `main.py` | Creates database tables and registers only the active application routers. |
+| `database.py` | Loads `config/.env`, configures SQLAlchemy, adds missing columns to existing tables, and backfills legacy requisition lines. |
+| `security.py` | Password hashing, signed bearer tokens, and role-based API authorization. |
+| `auth/`, `users/` | Login, current-user lookup, and Admin user management. Deactivated users cannot sign in. |
+| `inventory/` | Stationery catalog and stock levels. Inactive items are hidden from staff and retained for historical requests. |
+| `requisitions/` | Multi-item submissions, Department Head item decisions, Administrator approval, stock deductions, follow-up status, notifications, and scoped request views. |
+| `suppliers/` | Admin-managed supplier contacts and many-to-many department classification. Inactive suppliers are retained but are not emailed. |
+| `remarks/` | Staff remarks, Admin responses, and attachments. |
+| `audit.py`, `audit_router.py`, `notifications.py` | Append-only audit records and SMTP notification delivery. |
+
+Tender and finance source modules remain in the repository for historical data/code, but their routers and SLA scheduler are not registered in the active app.
 
 ## Roles and workflow
 
 Roles are `STAFF`, `DEPT_HEAD` and `ADMIN`.
 
-1. STAFF submit a multi-line requisition (`PENDING_HEAD`).
-2. DEPT_HEAD approves or declines. Approved requests with shortage lines move to `PENDING_QUOTES`; requests with sufficient stock move to `PENDING_ADMIN`.
-3. STAFF record one or more supplier packages. Each package can cover selected shortage lines and carries a separate price for each line. Every line requiring tender needs at least one quote before staff can send the package to Admin.
-4. ADMIN reviews the line-by-line comparative table and signs or declines. Stock is rechecked under row locks: fully available lines are deducted; only shortage lines become `TENDER_OPEN`.
-5. For each tendered line, only the lowest compliant quote can be paid, once per line, with a unique cheque number. Delivery completion updates each line and the request; the SLA loop reminds before due dates and flags overdue follow-up.
+1. Staff submit a multi-item request with a purpose and specifications.
+2. The Department Head must decide every line: accepted lines continue, while each declined line requires a reason. Staff receive the line-by-line result.
+3. Active suppliers assigned to the requester's department receive an email containing accepted lines. A supplier may belong to multiple departments.
+4. The Administrator approves the accepted items or declines the request. Available inventory is deducted under row locks. Accepted lines short on stock are marked `PENDING_FOLLOWUP`; staff can see item decisions and status in Request History.
+5. The active workflow stops before supplier quotation recording, comparative tables, tenders, payments and finance.
 
-## Data and locking
+## Database and authorization
 
-* `create_all` creates new tables but does not add columns. New columns on existing tables must be added to `MISSING_COLUMNS` in `database.py`. Startup backfills legacy single-item requests and quotations into their new line tables.
-* Stock deduction and payment use `with_for_update()`, which only locks on MySQL. SQLite ignores it, so concurrency protection must be tested against MySQL.
+* `Base.metadata.create_all` creates new tables; `MISSING_COLUMNS` adds new fields to existing tables.
+* The Admin portal manages suppliers, users and inventory through the application API. Deactivation is used instead of physical deletion so history and references remain intact.
+* The application database account is separate from application Admin users. Do not give portal users direct database/schema credentials. Configure the database account with only the permissions required by the app.
+* Stock deductions use `with_for_update()`, which provides row locking on MySQL; SQLite does not provide equivalent locking.
 
-## Frontend (`frontend/`)
+## Frontend
 
-* `index.html` signs the user in and redirects to the portal for their role.
-* `assets/js/api.js` wraps `fetch` with the token, and redirects to login on 401.
-* `staff/staff.js` provides the shared shell, navigation, status pills and the progress tracker.
-* `assets/js/portal.js` provides table, form and action helpers for the admin and department-head portals.
-* Pages: `staff/` (dashboard, create request, request history, remarks, manage profile), `dept-head/dashboard.html`, and `admin/` (dashboard, requisitions, tenders, finance, inventory, users, remarks, audit log).
+* `index.html` signs users in and redirects them to the role portal.
+* `assets/js/api.js` wraps API calls with the user's token.
+* `staff/staff.js` provides shared navigation, status labels and the request progress tracker.
+* `assets/js/portal.js` provides shared Admin and Department Head page helpers.
+* Active pages: Staff (dashboard, create request, request history, remarks, profile), Department Head (dashboard), and Admin (dashboard, requisitions, inventory, suppliers, users, remarks, audit log).
 
 ## Tests
 
-`tests/` runs against an in-memory SQLite database. `tests/conftest.py` seeds users and departments. `tests/test_workflow.py` covers the SRS workflow, RBAC, scoping, remarks, payments and deliveries.
+`tests/` runs against SQLite. The workflow tests cover per-item decisions, supplier department matching and email outcomes, stock handling, Admin supplier management and role boundaries.
