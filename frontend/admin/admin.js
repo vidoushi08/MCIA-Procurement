@@ -4,29 +4,24 @@ const ADMIN_NAV = [
   { key: "inventory", label: "Inventory", href: "inventory.html", icon: "box" },
   { key: "suppliers", label: "Suppliers", href: "suppliers.html", icon: "send" },
   { key: "users", label: "Users", href: "users.html", icon: "user" },
-  { key: "remarks", label: "Remarks", href: "remarks.html", icon: "message" },
   { key: "audit", label: "Audit log", href: "audit.html", icon: "shield" },
 ];
 
 const body = () => document.getElementById("pageBody");
 
 async function renderDashboard() {
-  const [reqs, remarks] = await Promise.all([
-    api.get("/requisitions/"),
-    api.get("/remarks/"),
-  ]);
-  setBody(body(), pageHead("Admin dashboard", "Overview of requisition approvals and remarks.") +
+  const reqs = await api.get("/requisitions/");
+  setBody(body(), pageHead("Admin dashboard", "Overview of requisition approvals.") +
     `<div class="stats">
       ${statCard("Awaiting your approval", reqs.filter((r) => r.status === "PENDING_ADMIN").length, "Requisitions at admin stage", "check")}
       ${statCard("Supplier follow-up", reqs.filter((r) => r.status === "PENDING_FOLLOWUP").length, "Approved requests with stock shortages", "send")}
-      ${statCard("Open remarks", remarks.filter((r) => r.status !== "RESOLVED").length, "Not yet resolved", "message")}
     </div>`);
 }
 
 async function renderRequisitions() {
   const reqs = await api.get("/requisitions/");
   const rows = reqs.map((r) => `<tr>
-      <td class="ref">${requestRef(r.id)}</td>
+      <td class="ref">${procurementRef(r)}</td>
       <td>${escapeHtml(r.staff_name || "")}<div class="item-sub">${escapeHtml(r.department || "")}</div></td>
       <td>${requestItemsCell(r.items)}</td>
       <td><div>${escapeHtml(r.required_for || "")}</div><div class="item-sub">${escapeHtml(r.request_reason || "")}</div></td>
@@ -201,7 +196,7 @@ async function renderSuppliers() {
     dataTable(["Supplier", "Email", "Phone", "Departments", "Status", "Actions"], rows, "No suppliers yet.") +
     formCard("Add a supplier", [
       field("sName", "Supplier name", textInput("sName", { required: true })),
-      field("sEmail", "Email", textInput("sEmail", { type: "email", required: true })),
+      field("sEmail", "Email (add when available)", textInput("sEmail", { type: "email" })),
       field("sPhone", "Phone (optional)", textInput("sPhone")),
       field("sDepartments", "Departments (comma-separated)", textInput("sDepartments", { required: true, placeholder: "IT, Finance" })),
     ].join(""), "Add supplier", "supplierForm") +
@@ -239,32 +234,6 @@ async function renderSuppliers() {
   }, renderSuppliers);
 }
 
-async function renderRemarks() {
-  const remarks = await api.get("/remarks/");
-  const rows = remarks.map((r) => `<tr>
-      <td>${escapeHtml(r.staff_name || "")}<div class="item-sub">${formatDate(r.created_at)}</div></td>
-      <td>${escapeHtml(r.category)}<div class="item-sub">${escapeHtml(r.subject)}</div></td>
-      <td class="item-sub">${escapeHtml(r.description)}</td>
-      <td><select class="input remark-status">
-        ${["PENDING_REVIEW", "IN_PROGRESS", "RESOLVED"].map((s) => `<option value="${s}" ${s === r.status ? "selected" : ""}>${s.replace("_", " ")}</option>`).join("")}
-      </select></td>
-      <td><input class="input remark-reply" maxlength="500" value="${escapeHtml(r.admin_response || "")}" placeholder="Response to staff"></td>
-      <td><button class="btn btn-sm btn-primary" data-act="saveRemark" data-id="${r.id}">Save</button></td>
-    </tr>`).join("");
-  setBody(body(), pageHead("Remarks", "Review staff remarks, update their status and reply.") +
-    dataTable(["Staff", "Category / subject", "Remark", "Status", "Response", ""], rows, "No remarks yet."));
-  wireActions(body(), {
-    saveRemark: async (btn) => {
-      const row = btn.closest("tr");
-      await api.put(`/remarks/${btn.dataset.id}/status`, {
-        status: row.querySelector(".remark-status").value,
-        admin_response: row.querySelector(".remark-reply").value.trim() || null,
-      });
-      return "Remark updated.";
-    },
-  }, renderRemarks);
-}
-
 async function renderAudit() {
   const logs = await api.get("/audit-logs");
   const rows = logs.map((l) => `<tr>
@@ -284,7 +253,6 @@ const PAGES = {
   inventory: { title: "Inventory", render: renderInventory },
   suppliers: { title: "Suppliers", render: renderSuppliers },
   users: { title: "Users", render: renderUsers },
-  remarks: { title: "Remarks", render: renderRemarks },
   audit: { title: "Audit log", render: renderAudit },
 };
 

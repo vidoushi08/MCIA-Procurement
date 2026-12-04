@@ -19,10 +19,6 @@ This manual covers the current requisition workflow for staff, department heads 
 
 When a Head accepts items, active suppliers assigned to the staff member's department receive an email. Staff can follow request status and item decisions in **Request history**.
 
-### Remarks
-
-Use **Remarks** to contact administrators about a procurement issue. Attachments are limited to five PDF/JPG/PNG files, up to 10 MB each.
-
 ## 3. Department Head
 
 1. The dashboard lists requests submitted by staff in your department.
@@ -44,9 +40,9 @@ Create, edit and deactivate suppliers. Enter comma-separated department names (f
 
 Administrators can create and edit stationery items and user accounts, including roles and departments. Use **Deactivate** to remove an item or account from active use; existing request and audit history is retained. The application does not give portal users unrestricted database or schema access.
 
-### Remarks and audit log
+### Audit log
 
-Review and respond to staff remarks. The audit log is available from the Admin portal.
+The audit log is available from the Admin portal.
 
 ## 5. Current workflow boundary
 

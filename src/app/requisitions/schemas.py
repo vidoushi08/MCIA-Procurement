@@ -73,6 +73,7 @@ class RequisitionResponse(BaseModel):
     item_name: Optional[str] = None
     required_for: Optional[str] = None
     request_reason: Optional[str] = None
+    procurement_ref: Optional[str] = None
     supplier_notification_status: Optional[str] = None
     items: List[RequisitionItemResponse] = Field(default_factory=list)
     head_approval_status: str = "Pending"

@@ -28,6 +28,7 @@ MISSING_COLUMNS = {
         "comparison_generated_at": "DATETIME NULL",
         "required_for": "VARCHAR(255) NULL",
         "request_reason": "VARCHAR(1000) NULL",
+        "procurement_ref": "VARCHAR(100) NULL",
         "supplier_notification_status": "VARCHAR(255) NULL",
     },
     "requisition_items": {
@@ -52,6 +53,46 @@ def add_missing_columns():
             if name not in existing:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+
+def make_supplier_email_nullable():
+    inspector = inspect(engine)
+    if not inspector.has_table("suppliers"):
+        return
+    email_column = next(
+        (column for column in inspector.get_columns("suppliers") if column["name"] == "email"),
+        None,
+    )
+    if email_column and not email_column["nullable"]:
+        with engine.begin() as conn:
+            conn.execute(text(
+                "ALTER TABLE suppliers MODIFY COLUMN email VARCHAR(254) NULL"
+            ))
+
+
+def backfill_procurement_refs():
+    from src.app.requisitions.models import Requisition
+    import re
+
+    db = SessionLocal()
+    try:
+        pattern = re.compile(r"^MCIA/FSA/LVP\(G\)/([0-9]+)/25-26$")
+        rows = db.query(Requisition).order_by(Requisition.id).all()
+        highest = 89
+        for req in rows:
+            if req.procurement_ref:
+                match = pattern.match(req.procurement_ref.strip())
+                if match:
+                    highest = max(highest, int(match.group(1)))
+
+        for req in rows:
+            if req.procurement_ref:
+                continue
+            highest += 1
+            req.procurement_ref = f"MCIA/FSA/LVP(G)/{highest}/25-26"
+        db.commit()
+    finally:
+        db.close()
 
 
 def backfill_legacy_procurement_lines():

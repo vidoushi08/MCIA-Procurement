@@ -9,7 +9,7 @@ class Supplier(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), nullable=False)
-    email = Column(String(254), nullable=False, unique=True)
+    email = Column(String(254), nullable=True, unique=True)
     phone = Column(String(50), nullable=True)
     active = Column(Boolean, default=True, nullable=False)
     departments = relationship(

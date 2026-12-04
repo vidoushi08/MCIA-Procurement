@@ -22,6 +22,7 @@ class Requisition(Base):
     comparison_generated_at = Column(DateTime, nullable=True)
     required_for = Column(String(255), nullable=True)
     request_reason = Column(String(1000), nullable=True)
+    procurement_ref = Column(String(100), nullable=True)
     supplier_notification_status = Column(String(255), nullable=True)
 
     status = Column(String(50), default="PENDING_HEAD")

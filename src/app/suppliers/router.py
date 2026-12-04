@@ -52,8 +52,8 @@ def create_supplier(
     db: Session = Depends(get_db),
     admin: User = Depends(require_roles("ADMIN")),
 ):
-    email = str(supplier.email).lower()
-    if db.query(models.Supplier).filter(models.Supplier.email == email).first():
+    email = str(supplier.email).lower() if supplier.email else None
+    if email and db.query(models.Supplier).filter(models.Supplier.email == email).first():
         raise HTTPException(status_code=400, detail="A supplier with this email already exists")
     record = models.Supplier(
         name=supplier.name.strip(),
@@ -82,11 +82,13 @@ def update_supplier(
     record = db.query(models.Supplier).filter(models.Supplier.id == supplier_id).first()
     if record is None:
         raise HTTPException(status_code=404, detail="Supplier not found")
-    email = str(supplier.email).lower()
-    duplicate = db.query(models.Supplier).filter(
-        models.Supplier.email == email,
-        models.Supplier.id != record.id,
-    ).first()
+    email = str(supplier.email).lower() if supplier.email else None
+    duplicate = None
+    if email:
+        duplicate = db.query(models.Supplier).filter(
+            models.Supplier.email == email,
+            models.Supplier.id != record.id,
+        ).first()
     if duplicate:
         raise HTTPException(status_code=400, detail="A supplier with this email already exists")
     record.name = supplier.name.strip()

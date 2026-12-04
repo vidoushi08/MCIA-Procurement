@@ -1,6 +1,7 @@
 from src.app.database import SessionLocal, engine, Base
 from src.app.users.models import User
 from src.app.inventory.models import InventoryItem
+from src.app.suppliers.models import Supplier, SupplierDepartment
 
 # Ensure tables exist before inserting data
 Base.metadata.create_all(bind=engine)
@@ -37,6 +38,35 @@ def seed_database():
             print("Sample MCIA stationery catalog added.")
         else:
             print("Inventory already exists. Skipping stationery seed.")
+
+        # 3. Seed the usual IT supplier list. Names without known email addresses
+        # remain without email until they are completed in the Supplier portal.
+        if db.query(Supplier).count() == 0:
+            supplier_names = [
+                "Redline Distribution Ltd",
+                "Pascal Computer Services",
+                "Compuspeed Ltd",
+                "Vengineer Co Ltd",
+                "Central Business Equipment Ltd",
+                "Powersure Ltd",
+                "Rey & Lenferna Ltd",
+                "E Powerlink Ltd",
+                "Scomat Ltee",
+                "Ramhota Mrinaal Informatics Ltd",
+                "Technotronics Ltd",
+                "xyz company",
+            ]
+            suppliers = []
+            for name in supplier_names:
+                email = "ems2514047@gmail.com" if name == "xyz company" else None
+                supplier = Supplier(name=name, email=email, active=True)
+                supplier.departments = [SupplierDepartment(department="IT")]
+                suppliers.append(supplier)
+            db.add_all(suppliers)
+            db.commit()
+            print("Standard IT suppliers added.")
+        else:
+            print("Suppliers already exist. Skipping supplier seed.")
 
     finally:
         db.close()

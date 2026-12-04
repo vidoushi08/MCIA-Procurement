@@ -1,5 +1,7 @@
 import datetime
 import logging
+import inspect
+import re
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,6 +14,7 @@ from src.app.requisitions import models, schemas
 from src.app.security import get_current_user, require_roles
 from src.app.suppliers import models as supplier_models
 from src.app.users import models as user_models
+from src.app.quotation_pdf import build_quotation_pdf
 
 router = APIRouter(prefix="/requisitions", tags=["Requisitions & Approvals"])
 logger = logging.getLogger("mcia.requisitions")
@@ -19,6 +22,21 @@ logger = logging.getLogger("mcia.requisitions")
 
 def log_action(db: Session, req_id: int, action: str, details: str = None):
     db.add(models.RequisitionAuditLog(requisition_id=req_id, action=action, details=details))
+
+
+def _procurement_ref(req: models.Requisition) -> str:
+    return req.procurement_ref or f"MCIA/FSA/LVP(G)/{89 + req.id}/25-26"
+
+
+def _next_procurement_ref(db: Session) -> str:
+    pattern = re.compile(r"^MCIA/FSA/LVP\(G\)/([0-9]+)/25-26$")
+    highest = 89
+    for row in db.query(models.Requisition).with_for_update().all():
+        if row.procurement_ref:
+            match = pattern.match(row.procurement_ref.strip())
+            if match:
+                highest = max(highest, int(match.group(1)))
+    return f"MCIA/FSA/LVP(G)/{highest + 1}/25-26"
 
 
 def _request_items(db: Session, req: models.Requisition, create_legacy: bool = False):
@@ -73,7 +91,8 @@ def _send_suppliers_for_accepted_lines(
     department_key = staff.department.strip().casefold()
     suppliers = [
         supplier for supplier in supplier_rows
-        if any(row.department.strip().casefold() == department_key for row in supplier.departments)
+        if supplier.email
+        and any(row.department.strip().casefold() == department_key for row in supplier.departments)
     ]
     if not suppliers:
         logger.error(
@@ -84,30 +103,67 @@ def _send_suppliers_for_accepted_lines(
         return "No active suppliers are configured for this department."
 
     accepted_items = []
+    pdf_items = []
     for line in accepted_lines:
         item = db.query(inventory_models.InventoryItem).filter(
             inventory_models.InventoryItem.id == line.item_id
         ).first()
-        accepted_items.append(
-            f"{item.item_name if item else f'Item #{line.item_id}'} × {line.quantity_requested}"
-        )
-    ref = f"REQ-{req.id:04d}"
+        item_name = item.item_name if item else f"Item #{line.item_id}"
+        accepted_items.append(f"{item_name} × {line.quantity_requested}")
+        pdf_items.append({
+            "description": f"{item_name}\nSpecifications: {req.request_reason or ''}".strip(),
+            "quantity": line.quantity_requested,
+            "make": "",
+            "country": "",
+        })
+    ref = _procurement_ref(req)
     body = (
-        f"Supplier request {ref}\n"
+        f"Please find attached the Request for Quotation for {ref}.\n\n"
+        f"Supplier: {{supplier_name}}\n"
         f"Department: {staff.department}\n"
         f"Requested by: {staff.full_name}\n"
         f"Required for: {req.required_for or 'Not specified'}\n"
         f"Specifications: {req.request_reason or 'Not specified'}\n"
-        f"Approved items: {'; '.join(accepted_items)}\n"
-        "Please contact the requester to follow up on these items."
+        f"Approved items: {'; '.join(accepted_items)}"
     )
     failed = []
     for supplier in suppliers:
-        if not notifications.send_email(
-            supplier.email,
-            f"Supplier request {ref} - {staff.department}",
-            body,
-        ):
+        supplier_body = body.replace("To {supplier_name}", f"To {supplier.name}")
+        supplier_body = supplier_body.replace("{supplier_name}", supplier.name)
+        pdf = build_quotation_pdf(
+            supplier_name=supplier.name,
+            procurement_ref=ref,
+            issue_date=datetime.datetime.now().strftime("%d %B %Y"),
+            closing_date="To be confirmed",
+            closing_time="13h30",
+            items=pdf_items,
+            validity="1 month",
+        )
+        attachment = {
+            "filename": f"Request for Quotation - {ref} - {supplier.name}.pdf",
+            "content_type": "application/pdf",
+            "data": pdf,
+        }
+        try:
+            signature = inspect.signature(notifications.send_email)
+            supports_attachment = "attachment" in signature.parameters
+        except (TypeError, ValueError):
+            supports_attachment = False
+        delivered = (
+            notifications.send_email(
+                supplier.email,
+                f"Request for Quotation - {ref}",
+                supplier_body,
+                attachment=attachment,
+            )
+            if supports_attachment
+            else notifications.send_email(
+                supplier.email,
+                f"Request for Quotation - {ref}",
+                supplier_body,
+            )
+        )
+        if not delivered:
             failed.append(supplier.email)
     if failed:
         logger.error(
@@ -185,12 +241,14 @@ def submit_requisition(
             raise HTTPException(status_code=400, detail=f"{item.item_name} is not available to your department")
 
     first = requested_items[0]
+    procurement_ref = _next_procurement_ref(db)
     new_req = models.Requisition(
         staff_id=current.id,
         item_id=first.item_id,
         quantity_requested=first.quantity_requested,
         required_for=req.required_for.strip() if req.required_for else None,
         request_reason=req.request_reason.strip() if req.request_reason else None,
+        procurement_ref=procurement_ref,
         staff_signed=True,
         staff_signed_at=datetime.datetime.utcnow(),
         status="PENDING_HEAD",
@@ -211,7 +269,7 @@ def submit_requisition(
     log_action(db, new_req.id, "SUBMITTED", f"Staff {current.id} requested {details}"[:255])
     db.commit()
     db.refresh(new_req)
-    ref = f"REQ-{new_req.id:04d}"
+    ref = _procurement_ref(new_req)
     body = (
         f"New requisition {ref} from {current.full_name} ({current.department}): "
         f"{_item_summary(db, new_req)}. "
@@ -289,7 +347,7 @@ def department_head_sign(
     )
     db.commit()
     db.refresh(req)
-    ref = f"REQ-{req.id:04d}"
+    ref = _procurement_ref(req)
     item_names = {
         item.id: item.item_name
         for item in db.query(inventory_models.InventoryItem).filter(
@@ -346,7 +404,7 @@ def decline_requisition(
     log_action(db, req.id, "DECLINED", f"{role}: {req.decline_reason}")
     db.commit()
     db.refresh(req)
-    ref = f"REQ-{req.id:04d}"
+    ref = _procurement_ref(req)
     role_label = "Department Head" if role == "DEPT_HEAD" else "Administrator"
     _send_staff_email(
         db,
@@ -406,7 +464,7 @@ def admin_sign_and_check_stock(
     log_action(db, req.id, "ADMIN_SIGNED")
     db.commit()
     db.refresh(req)
-    ref = f"REQ-{req.id:04d}"
+    ref = _procurement_ref(req)
     _send_staff_email(
         db,
         req,

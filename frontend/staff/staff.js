@@ -54,7 +54,6 @@ const NAV_ITEMS = [
   { key: "dashboard", label: "Dashboard", href: "dashboard.html", icon: "home" },
   { key: "create", label: "Create request", href: "create-request.html", icon: "plus-circle" },
   { key: "history", label: "Request history", href: "request-history.html", icon: "list" },
-  { key: "remarks", label: "Remarks", href: "remarks.html", icon: "message" },
   { key: "profile", label: "Manage profile", href: "manage-profile.html", icon: "user" },
 ];
 
@@ -200,6 +199,11 @@ function approvalPill(status) {
 
 function requestRef(id) {
   return `REQ-${String(id).padStart(4, "0")}`;
+}
+
+function procurementRef(request) {
+  return request?.procurement_ref ||
+    `MCIA/FSA/LVP(G)/${request?.id ? 89 + request.id : 90}/25-26`;
 }
 
 function staffCode(id) {

@@ -6,7 +6,12 @@ from email.message import EmailMessage
 logger = logging.getLogger("mcia.notifications")
 
 
-def send_email(to_address: str, subject: str, body: str) -> bool:
+def send_email(
+    to_address: str,
+    subject: str,
+    body: str,
+    attachment=None,
+) -> bool:
     """Send an email when SMTP is configured. Otherwise log it and return False."""
     smtp_host = os.getenv("SMTP_HOST")
     sender = os.getenv("SMTP_FROM")
@@ -19,6 +24,17 @@ def send_email(to_address: str, subject: str, body: str) -> bool:
     message["To"] = to_address
     message["Subject"] = subject
     message.set_content(body)
+    if attachment:
+        filename = attachment["filename"]
+        data = attachment["data"]
+        content_type = attachment.get("content_type", "application/pdf")
+        maintype, subtype = content_type.split("/", 1)
+        message.add_attachment(
+            data,
+            maintype=maintype,
+            subtype=subtype,
+            filename=filename,
+        )
 
     port = int(os.getenv("SMTP_PORT", "587"))
     try:

@@ -139,7 +139,6 @@
       }));
       const requiredFor = document.getElementById("requiredFor").value.trim();
       const reason = document.getElementById("reason").value.trim();
-
       if (!form.reportValidity() || requestedItems.some((line) =>
         !line.item_id || !Number.isInteger(line.quantity_requested) || line.quantity_requested < 1
       ) || new Set(requestedItems.map((line) => line.item_id)).size !== requestedItems.length || !requiredFor || !reason) {
@@ -156,7 +155,7 @@
           required_for: requiredFor,
           request_reason: reason,
         });
-        showNotice(notice, "success", `Request ${requestRef(created.id)} submitted.`);
+        showNotice(notice, "success", `Request ${procurementRef(created)} submitted.`);
         requestItems.innerHTML = "";
         addItemRow();
         document.getElementById("requiredFor").value = "";

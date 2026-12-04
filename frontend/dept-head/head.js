@@ -17,7 +17,7 @@ async function renderHeadDashboard() {
   const reqs = await api.get("/requisitions/");
   const pending = reqs.filter((r) => r.status === "PENDING_HEAD");
   const row = (r, withActions) => `<tr>
-      <td class="ref">${requestRef(r.id)}</td>
+      <td class="ref">${procurementRef(r)}</td>
       <td>${escapeHtml(r.staff_name || "")}</td>
       <td>${withActions ? headDecisionItems(r.items) : requestItemsCell(r.items)}</td>
       <td><div>${escapeHtml(r.required_for || "")}</div><div class="item-sub">${escapeHtml(r.request_reason || "")}</div></td>

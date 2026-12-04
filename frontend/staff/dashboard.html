@@ -57,12 +57,6 @@
             <a class="btn" href="request-history.html"><span data-icon="arrow-right"></span>View history</a>
           </div>
           <div class="card quick-card">
-            <h3>Remarks</h3>
-            <p>Share a remark about your procurement experience and track it.</p>
-            <div class="icon-box"><span data-icon="message"></span></div>
-            <a class="btn" href="remarks.html"><span data-icon="arrow-right"></span>View remarks</a>
-          </div>
-          <div class="card quick-card">
             <h3>Manage profile</h3>
             <p>Update your details and contact information.</p>
             <div class="icon-box"><span data-icon="user"></span></div>
@@ -117,7 +111,7 @@
 
         const rows = mine.slice(0, 5).map((r) => `
           <tr>
-            <td class="ref">${requestRef(r.id)}</td>
+            <td class="ref">${procurementRef(r)}</td>
             <td>${requestItemsCell(r.items)}</td>
             <td>${formatDate(r.created_at)}</td>
             <td>${statusPill(r.status)}</td>

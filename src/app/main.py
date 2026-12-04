@@ -1,6 +1,13 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from src.app.database import engine, Base, add_missing_columns, backfill_legacy_procurement_lines
+from src.app.database import (
+    engine,
+    Base,
+    add_missing_columns,
+    backfill_legacy_procurement_lines,
+    make_supplier_email_nullable,
+    backfill_procurement_refs,
+)
 
 from src.app import audit as audit_models
 from src.app.auth import router as auth_router
@@ -10,13 +17,14 @@ from src.app.requisitions import models as req_models, router as req_router
 # Keep legacy data tables registered without exposing their workflow routers.
 from src.app.tenders import models as tender_models
 from src.app.finance import models as finance_models
-from src.app.remarks import models as remark_models, router as remark_router
 from src.app.suppliers import models as supplier_models, router as supplier_router
 from src.app import audit_router
 
 Base.metadata.create_all(bind=engine)
 add_missing_columns()
+make_supplier_email_nullable()
 backfill_legacy_procurement_lines()
+backfill_procurement_refs()
 
 
 app = FastAPI(
@@ -37,7 +45,6 @@ app.include_router(user_router.router)
 app.include_router(inventory_router.router)
 app.include_router(req_router.router)
 app.include_router(supplier_router.router)
-app.include_router(remark_router.router)
 app.include_router(audit_router.router)
 
 @app.get("/")

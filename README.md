@@ -66,6 +66,21 @@ This platform digitizes low-value office stationery requests, supports item-by-i
      ON mcia_procurement.* TO 'mcia_app'@'localhost';
    ```
 
+## Database access after deployment
+
+The Admin role in the application can manage suppliers, users and inventory through the portal, but it does not provide direct access to database tables. Direct database access is granted separately through MySQL accounts.
+
+If another person needs to view and edit database records, create an individual MySQL account for them with only the required permissions. For example, replace `TRUSTED_CLIENT_IP` and `UNIQUE_STRONG_PASSWORD` with that person's allowed IP address and a unique password:
+
+```sql
+CREATE USER 'data_editor'@'TRUSTED_CLIENT_IP'
+  IDENTIFIED BY 'UNIQUE_STRONG_PASSWORD';
+GRANT SELECT, INSERT, UPDATE, DELETE
+  ON mcia_procurement.* TO 'data_editor'@'TRUSTED_CLIENT_IP';
+```
+
+Configure the MySQL server and firewall to accept connections from that trusted address before connecting with MySQL Workbench. Avoid using `%` as the account host, and never share the `root` or `mcia_app` credentials. Direct SQL edits can bypass application validation and workflows; back up the database first and use the portal for routine changes where possible.
+
 6. **Start the FastAPI server:**
    ```powershell
    .\venv\Scripts\python.exe -m uvicorn src.app.main:app --reload

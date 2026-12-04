@@ -20,7 +20,6 @@ frontend/ (static, port 5500)  --HTTP/JSON-->  src/app (FastAPI, port 8000)  -->
 | `inventory/` | Stationery catalog and stock levels. Inactive items are hidden from staff and retained for historical requests. |
 | `requisitions/` | Multi-item submissions, Department Head item decisions, Administrator approval, stock deductions, follow-up status, notifications, and scoped request views. |
 | `suppliers/` | Admin-managed supplier contacts and many-to-many department classification. Inactive suppliers are retained but are not emailed. |
-| `remarks/` | Staff remarks, Admin responses, and attachments. |
 | `audit.py`, `audit_router.py`, `notifications.py` | Append-only audit records and SMTP notification delivery. |
 
 Tender and finance source modules remain in the repository for historical data/code, but their routers and SLA scheduler are not registered in the active app.
@@ -48,7 +47,7 @@ Roles are `STAFF`, `DEPT_HEAD` and `ADMIN`.
 * `assets/js/api.js` wraps API calls with the user's token.
 * `staff/staff.js` provides shared navigation, status labels and the request progress tracker.
 * `assets/js/portal.js` provides shared Admin and Department Head page helpers.
-* Active pages: Staff (dashboard, create request, request history, remarks, profile), Department Head (dashboard), and Admin (dashboard, requisitions, inventory, suppliers, users, remarks, audit log).
+* Active pages: Staff (dashboard, create request, request history, profile), Department Head (dashboard), and Admin (dashboard, requisitions, inventory, suppliers, users, audit log).
 
 ## Tests
 

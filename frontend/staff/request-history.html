@@ -104,7 +104,7 @@
 
       const visible = all.filter((r) => {
         const itemNames = (r.items || []).map((item) => item.item_name || "").join(" ");
-        const haystack = `${requestRef(r.id)} ${itemNames}`.toLowerCase();
+        const haystack = `${procurementRef(r)} ${itemNames}`.toLowerCase();
         if (query && !haystack.includes(query)) return false;
         if (status && statusGroup(r.status) !== status) return false;
         if (cutoff && new Date(r.created_at).getTime() < cutoff) return false;
@@ -114,7 +114,7 @@
       document.getElementById("rows").innerHTML = visible.length
         ? visible.map((r) => `
           <tr>
-            <td class="ref">${requestRef(r.id)}</td>
+            <td class="ref">${procurementRef(r)}</td>
             <td>${formatDate(r.created_at)}</td>
             <td>${requestItemsCell(r.items)}</td>
             <td>${approvalPill(r.head_approval_status)}</td>
