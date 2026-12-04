@@ -19,6 +19,10 @@ This manual covers the current requisition workflow for staff, department heads 
 
 When a Head accepts items, active suppliers assigned to the staff member's department receive an email. Staff can follow request status and item decisions in **Request history**.
 
+### Manage your profile
+
+Staff, Department Heads and Administrators can open **Manage profile** from their portal. Each user can update their own name, department, job title, office, phone number, extension and password. Changes appear wherever the app displays that account. Department changes take effect immediately and affect request routing and Department Head approval access. Staff IDs cannot be changed. Staff and Department Head emails are assigned by an Administrator, who can update them in User Management. An Administrator can change only their own Admin email; another Admin cannot change it. Future notifications use the assigned email address. Roles remain administrator-managed.
+
 ## 3. Department Head
 
 1. The dashboard lists requests submitted by staff in your department.

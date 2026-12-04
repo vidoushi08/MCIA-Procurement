@@ -1,5 +1,6 @@
 const HEAD_NAV = [
   { key: "dashboard", label: "Dashboard", href: "dashboard.html", icon: "home" },
+  { key: "profile", label: "Manage profile", href: "../staff/manage-profile.html", icon: "user" },
 ];
 
 const headBody = () => document.getElementById("pageBody");

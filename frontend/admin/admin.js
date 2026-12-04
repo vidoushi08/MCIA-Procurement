@@ -5,6 +5,7 @@ const ADMIN_NAV = [
   { key: "suppliers", label: "Suppliers", href: "suppliers.html", icon: "send" },
   { key: "users", label: "Users", href: "users.html", icon: "user" },
   { key: "audit", label: "Audit log", href: "audit.html", icon: "shield" },
+  { key: "profile", label: "Manage profile", href: "../staff/manage-profile.html", icon: "user" },
 ];
 
 const body = () => document.getElementById("pageBody");
@@ -113,33 +114,103 @@ async function renderInventory() {
 
 async function renderUsers() {
   const users = await api.get("/users/");
-  const rows = users.map((u) => `<tr>
-      <td><input class="input user-name" value="${escapeHtml(u.full_name)}" maxlength="100"></td>
-      <td><input class="input user-email" type="email" value="${escapeHtml(u.email)}" maxlength="100"></td>
-      <td><input class="input user-department" value="${escapeHtml(u.department)}" maxlength="100"></td>
-      <td><select class="input user-role">
-        ${[["STAFF", "Staff"], ["DEPT_HEAD", "Department head"], ["ADMIN", "Administrator"]]
-          .map(([role, label]) => `<option value="${role}" ${role === u.role ? "selected" : ""}>${label}</option>`).join("")}
-      </select></td>
-      <td><select class="input user-active">
-        <option value="true" ${u.active ? "selected" : ""}>Active</option>
-        <option value="false" ${u.active ? "" : "selected"}>Inactive</option>
-      </select></td>
-      <td><input class="input user-password" type="password" minlength="8" placeholder="Keep password"></td>
-      <td>
-        <button class="btn btn-sm btn-primary" data-act="saveUser" data-id="${u.id}">Save</button>
-        ${u.active ? `<button class="btn btn-sm" data-act="deactivateUser" data-id="${u.id}">Deactivate</button>` : ""}
-      </td>
-    </tr>`).join("");
-  setBody(body(), pageHead("Users", "Staff, department heads and administrators.") +
-    dataTable(["Name", "Email", "Department", "Role", "Status", "Reset password", "Actions"], rows, "No users yet.") +
-    formCard("Create a user", [
-      field("uName", "Full name", textInput("uName", { required: true })),
-      field("uEmail", "Email", textInput("uEmail", { type: "email", required: true })),
-      field("uDept", "Department", textInput("uDept", { required: true })),
-      field("uRole", "Role", selectInput("uRole", [["STAFF", "Staff"], ["DEPT_HEAD", "Department head"], ["ADMIN", "Administrator"]])),
-      field("uPass", "Initial password (min 8)", textInput("uPass", { type: "password", minlength: 8 })),
-    ].join(""), "Create user", "userForm"));
+  const roleLabels = { STAFF: "Staff", DEPT_HEAD: "Department Head", ADMIN: "Administrator" };
+  const cards = users.map((u) => {
+    const role = u.role.toUpperCase();
+    const isOtherAdmin = role === "ADMIN" && u.id !== session.user()?.id;
+    const controlPrefix = `user-${u.id}`;
+    return `<article class="card admin-user-card">
+      <header class="admin-user-card-head">
+        <div class="admin-user-identity">
+          <div class="admin-user-avatar">${escapeHtml(initials(u.full_name))}</div>
+          <div><h2>${escapeHtml(u.full_name)}</h2><p>${escapeHtml(u.email)}</p></div>
+        </div>
+        <div class="admin-user-badges">
+          <span class="admin-user-role">${escapeHtml(roleLabels[role] || role)}</span>
+          <span class="admin-user-status ${u.active ? "is-active" : "is-inactive"}">${u.active ? "Active" : "Inactive"}</span>
+        </div>
+      </header>
+      <div class="admin-user-fields">
+        <div class="field"><label for="${controlPrefix}-name">Full name</label><input id="${controlPrefix}-name" class="input user-name" value="${escapeHtml(u.full_name)}" maxlength="100"></div>
+        <div class="field"><label for="${controlPrefix}-email">Work email</label><input id="${controlPrefix}-email" class="input user-email" type="email" value="${escapeHtml(u.email)}" maxlength="100"
+          ${isOtherAdmin ? "disabled title=\"Only the account owner can change this Admin email\"" : ""}></div>
+        <div class="field"><label for="${controlPrefix}-department">Department</label><input id="${controlPrefix}-department" class="input user-department" value="${escapeHtml(u.department)}" maxlength="100"></div>
+        <div class="field"><label for="${controlPrefix}-role">Role</label><select id="${controlPrefix}-role" class="input user-role">
+          ${[["STAFF", "Staff"], ["DEPT_HEAD", "Department Head"], ["ADMIN", "Administrator"]]
+            .map(([value, label]) => `<option value="${value}" ${value === role ? "selected" : ""}>${label}</option>`).join("")}
+        </select></div>
+        <div class="field"><label for="${controlPrefix}-active">Account status</label><select id="${controlPrefix}-active" class="input user-active">
+          <option value="true" ${u.active ? "selected" : ""}>Active</option>
+          <option value="false" ${u.active ? "" : "selected"}>Inactive</option>
+        </select></div>
+        <div class="field"><label for="${controlPrefix}-password">Reset password</label><input id="${controlPrefix}-password" class="input user-password" type="password" minlength="8" placeholder="Leave blank to keep"></div>
+        <div class="field"><label for="${controlPrefix}-phone">Phone</label><input id="${controlPrefix}-phone" class="input user-phone" type="tel" value="${escapeHtml(u.phone_number || "")}" maxlength="50"></div>
+        <div class="field"><label for="${controlPrefix}-extension">Extension</label><input id="${controlPrefix}-extension" class="input user-extension" value="${escapeHtml(u.extension || "")}" maxlength="20"></div>
+        <div class="field"><label for="${controlPrefix}-job-title">Job title</label><input id="${controlPrefix}-job-title" class="input user-job-title" value="${escapeHtml(u.job_title || "")}" maxlength="100"></div>
+        <div class="field"><label for="${controlPrefix}-office">Office / station</label><input id="${controlPrefix}-office" class="input user-office" value="${escapeHtml(u.office || "")}" maxlength="100"></div>
+      </div>
+      <footer class="admin-user-card-foot">
+        <span class="admin-user-code">${escapeHtml(staffCode(u.id))}</span>
+        <div class="admin-user-actions">
+          <button class="btn btn-sm btn-primary" data-act="saveUser" data-id="${u.id}">Save changes</button>
+          ${u.active ? `<button class="btn btn-sm" data-act="deactivateUser" data-id="${u.id}">Deactivate</button>` : ""}
+        </div>
+      </footer>
+    </article>`;
+  }).join("");
+  const createUserCard = `<section class="card admin-create-user-card">
+      <div class="card-head">
+        <div><h2>Create a user</h2><p>Add an account and assign its department and portal role.</p></div>
+        <div class="icon-box">${icon("user")}</div>
+      </div>
+      <div class="card-body">
+        <form id="userForm" novalidate>
+          <div class="admin-user-create-grid">
+            ${field("uName", "Full name", textInput("uName", { required: true }))}
+            ${field("uEmail", "Unique work email", textInput("uEmail", { type: "email", required: true }))}
+            ${field("uDept", "Department", textInput("uDept", { required: true }))}
+            ${field("uPhone", "Phone number", textInput("uPhone"))}
+            ${field("uExtension", "Extension", textInput("uExtension"))}
+            ${field("uJobTitle", "Job title", textInput("uJobTitle"))}
+            ${field("uOffice", "Office / station", textInput("uOffice"))}
+            ${field("uRole", "Role", selectInput("uRole", [["STAFF", "Staff"], ["DEPT_HEAD", "Department Head"], ["ADMIN", "Administrator"]]))}
+            ${field("uPass", "Initial password (min 8)", textInput("uPass", { type: "password", minlength: 8 }))}
+          </div>
+          <div class="admin-user-create-foot">
+            <p>Email addresses are unique and assigned by an Administrator.</p>
+            <button class="btn btn-primary" type="submit">${icon("plus-circle")}Create user</button>
+          </div>
+        </form>
+      </div>
+    </section>`;
+  const userList = `<section class="admin-user-list">
+      <div class="admin-user-list-head"><div><h2>Existing users</h2><p>Manage account access and work details.</p></div>
+        <div class="admin-user-list-tools">
+          <input id="userSearch" class="input admin-user-search" type="search" aria-label="Search users by name" placeholder="Search users by name..." ${users.length ? "" : "disabled"}>
+          <span id="userResultCount" class="admin-user-count" aria-live="polite">${users.length} ${users.length === 1 ? "account" : "accounts"}</span>
+        </div>
+      </div>
+      ${cards || `<div class="card admin-user-empty">No users yet.</div>`}
+      <div id="userSearchEmpty" class="card admin-user-empty" hidden>No users match that name.</div>
+    </section>`;
+  setBody(body(), pageHead("Users", "Manage staff, department heads and administrator accounts.") +
+    createUserCard + userList);
+
+  document.getElementById("userSearch").addEventListener("input", (event) => {
+    const query = event.target.value.trim().toLocaleLowerCase();
+    const userCards = body().querySelectorAll(".admin-user-card");
+    let visibleCount = 0;
+    userCards.forEach((card) => {
+      const name = card.querySelector(".admin-user-identity h2").textContent.toLocaleLowerCase();
+      const matches = name.includes(query);
+      card.hidden = !matches;
+      if (matches) visibleCount += 1;
+    });
+    document.getElementById("userResultCount").textContent = query
+      ? `Showing ${visibleCount} of ${users.length} accounts`
+      : `${users.length} ${users.length === 1 ? "account" : "accounts"}`;
+    document.getElementById("userSearchEmpty").hidden = !query || visibleCount > 0;
+  });
 
   onFormSubmit(document.getElementById("userForm"), async (data) => {
     const password = data.get("uPass");
@@ -148,20 +219,28 @@ async function renderUsers() {
       email: data.get("uEmail").trim(),
       department: data.get("uDept").trim(),
       role: data.get("uRole"),
+      phone_number: data.get("uPhone").trim() || null,
+      extension: data.get("uExtension").trim() || null,
+      job_title: data.get("uJobTitle").trim() || null,
+      office: data.get("uOffice").trim() || null,
       ...(password ? { password } : {}),
     });
     return "User created.";
   }, renderUsers);
   wireActions(body(), {
     saveUser: async (button) => {
-      const row = button.closest("tr");
-      const password = row.querySelector(".user-password").value;
+      const card = button.closest(".admin-user-card");
+      const password = card.querySelector(".user-password").value;
       await api.put(`/users/${button.dataset.id}`, {
-        full_name: row.querySelector(".user-name").value.trim(),
-        email: row.querySelector(".user-email").value.trim(),
-        department: row.querySelector(".user-department").value.trim(),
-        role: row.querySelector(".user-role").value,
-        active: row.querySelector(".user-active").value === "true",
+        full_name: card.querySelector(".user-name").value.trim(),
+        email: card.querySelector(".user-email").value.trim(),
+        department: card.querySelector(".user-department").value.trim(),
+        role: card.querySelector(".user-role").value,
+        active: card.querySelector(".user-active").value === "true",
+        phone_number: card.querySelector(".user-phone").value.trim() || null,
+        extension: card.querySelector(".user-extension").value.trim() || null,
+        job_title: card.querySelector(".user-job-title").value.trim() || null,
+        office: card.querySelector(".user-office").value.trim() || null,
         ...(password ? { password } : {}),
       });
       return "User updated.";

@@ -19,6 +19,10 @@ MISSING_COLUMNS = {
     "users": {
         "password_hash": "VARCHAR(255) NULL",
         "active": "BOOLEAN NOT NULL DEFAULT TRUE",
+        "phone_number": "VARCHAR(50) NULL",
+        "extension": "VARCHAR(20) NULL",
+        "job_title": "VARCHAR(100) NULL",
+        "office": "VARCHAR(100) NULL",
     },
     "inventory_items": {"active": "BOOLEAN NOT NULL DEFAULT TRUE"},
     "requisitions": {

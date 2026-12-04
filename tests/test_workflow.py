@@ -102,6 +102,228 @@ def test_staff_submission_persists_request_details_and_notifies_department_head(
     assert "A4 Paper × 5" in sent[0][2]
 
 
+def test_staff_profile_updates_are_used_across_requests_and_notifications(seeded, monkeypatch):
+    req = submit(seeded)
+    staff_id = user_id("staff@test.com")
+    staff_headers = login(seeded, "staff@test.com")
+
+    forbidden_email = seeded.put(
+        "/users/me",
+        json={"email": "self-selected@test.com"},
+        headers=staff_headers,
+    )
+    forbidden_role = seeded.put(
+        "/users/me",
+        json={"role": "ADMIN"},
+        headers=staff_headers,
+    )
+    assert forbidden_email.status_code == 403
+    assert forbidden_role.status_code == 422
+
+    updated = seeded.put(
+        "/users/me",
+        json={
+            "full_name": "Updated Staff",
+            "department": "Finance",
+            "phone_number": "555-0123",
+            "extension": "123",
+            "job_title": "Field Officer",
+            "office": "Reduit",
+            "current_password": PASSWORD,
+        },
+        headers=staff_headers,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["full_name"] == "Updated Staff"
+    assert updated.json()["email"] == "staff@test.com"
+    assert updated.json()["phone_number"] == "555-0123"
+    assert updated.json()["extension"] == "123"
+    assert updated.json()["department"] == "Finance"
+    assert updated.json()["job_title"] == "Field Officer"
+    assert updated.json()["office"] == "Reduit"
+    assert updated.json()["role"] == "STAFF"
+
+    progress = seeded.get(
+        f"/requisitions/staff/{staff_id}/progress",
+        headers=staff_headers,
+    )
+    assert progress.status_code == 200
+    assert progress.json()[0]["staff_name"] == "Updated Staff"
+
+    sent = []
+    monkeypatch.setattr(
+        "src.app.notifications.send_email",
+        lambda to, subject, body: sent.append((to, subject, body)) or True,
+    )
+    decision = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=head_decisions(req, {req["items"][0]["id"]}),
+        headers=login(seeded, "head@test.com"),
+    )
+    assert decision.status_code == 200
+    assert any(message[0] == "staff@test.com" for message in sent)
+    assert seeded.post(
+        "/auth/login",
+        json={"email": "staff@test.com", "password": PASSWORD},
+    ).status_code == 200
+
+
+def test_staff_password_change_requires_and_checks_current_password(seeded):
+    headers = login(seeded, "staff@test.com")
+    wrong = seeded.put(
+        "/users/me",
+        json={"current_password": "wrong-password", "new_password": "new-password123"},
+        headers=headers,
+    )
+    assert wrong.status_code == 400
+    changed = seeded.put(
+        "/users/me",
+        json={"current_password": PASSWORD, "new_password": "new-password123"},
+        headers=headers,
+    )
+    assert changed.status_code == 200, changed.text
+    assert seeded.post(
+        "/auth/login",
+        json={"email": "staff@test.com", "password": "new-password123"},
+    ).status_code == 200
+
+
+def test_department_head_can_update_own_profile_but_not_email(seeded):
+    headers = login(seeded, "head@test.com")
+    response = seeded.put(
+        "/users/me",
+        json={
+            "full_name": "Updated Department Head",
+            "department": "Operations",
+            "phone_number": "555-0101",
+            "job_title": "Operations Head",
+            "office": "North Station",
+        },
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["full_name"] == "Updated Department Head"
+    assert response.json()["department"] == "Operations"
+    assert response.json()["phone_number"] == "555-0101"
+    assert response.json()["job_title"] == "Operations Head"
+    assert response.json()["office"] == "North Station"
+    assert response.json()["email"] == "head@test.com"
+
+    email_change = seeded.put(
+        "/users/me",
+        json={"email": "new-head@test.com"},
+        headers=headers,
+    )
+    assert email_change.status_code == 403
+
+
+def test_staff_department_change_updates_requisition_routing(seeded):
+    req = submit(seeded)
+    staff_headers = login(seeded, "staff@test.com")
+    updated = seeded.put(
+        "/users/me",
+        json={
+            "department": "Operations",
+            "job_title": "Field Officer",
+            "office": "North Station",
+        },
+        headers=staff_headers,
+    )
+    assert updated.status_code == 200, updated.text
+
+    finance_requests = seeded.get(
+        "/requisitions/",
+        headers=login(seeded, "head@test.com"),
+    )
+    assert all(request["id"] != req["id"] for request in finance_requests.json())
+
+    operations_head = seeded.post(
+        "/users/",
+        json={
+            "full_name": "Operations Head",
+            "email": "operations-head@test.com",
+            "department": "Operations",
+            "role": "DEPT_HEAD",
+            "password": PASSWORD,
+        },
+        headers=login(seeded, "admin@test.com"),
+    )
+    assert operations_head.status_code == 200, operations_head.text
+    operations_requests = seeded.get(
+        "/requisitions/",
+        headers=login(seeded, "operations-head@test.com"),
+    )
+    assert [request["id"] for request in operations_requests.json()] == [req["id"]]
+    assert operations_requests.json()[0]["department"] == "Operations"
+
+
+def test_only_admin_can_create_users(seeded):
+    body = {
+        "full_name": "New Staff",
+        "email": "new-staff@test.com",
+        "department": "Finance",
+        "role": "STAFF",
+        "password": PASSWORD,
+    }
+    forbidden = seeded.post(
+        "/users/",
+        json=body,
+        headers=login(seeded, "staff@test.com"),
+    )
+    created = seeded.post(
+        "/users/",
+        json=body,
+        headers=login(seeded, "admin@test.com"),
+    )
+
+    assert forbidden.status_code == 403
+    assert created.status_code == 200, created.text
+
+
+def test_admin_can_change_own_email_but_not_another_admins(seeded):
+    db = SessionLocal()
+    try:
+        db.add(User(
+            full_name="Second Admin",
+            email="second-admin@test.com",
+            role="ADMIN",
+            department="Administration",
+            password_hash=hash_password(PASSWORD),
+        ))
+        db.commit()
+        other_admin_id = db.query(User).filter(
+            User.email == "second-admin@test.com"
+        ).first().id
+    finally:
+        db.close()
+
+    headers = login(seeded, "admin@test.com")
+    own_email = seeded.put(
+        "/users/me",
+        json={"email": "admin-updated@test.com"},
+        headers=headers,
+    )
+    assert own_email.status_code == 200, own_email.text
+    assert own_email.json()["email"] == "admin-updated@test.com"
+    assert seeded.post(
+        "/auth/login",
+        json={"email": "admin-updated@test.com", "password": PASSWORD},
+    ).status_code == 200
+
+    other_email = seeded.put(
+        f"/users/{other_admin_id}",
+        json={
+            "full_name": "Second Admin",
+            "email": "second-admin-updated@test.com",
+            "department": "Administration",
+            "role": "ADMIN",
+            "active": True,
+        },
+        headers=headers,
+    )
+    assert other_email.status_code == 403
+
+
 def test_staff_can_request_custom_item_without_adding_it_to_inventory(seeded, monkeypatch):
     req = submit(
         seeded,
@@ -430,15 +652,24 @@ def test_admin_can_edit_and_deactivate_inventory_and_users(seeded):
         f"/users/{account_id}",
         json={
             "full_name": "Updated Staff",
-            "email": "other@test.com",
+            "email": "updated-other@test.com",
             "department": "Operations",
             "role": "STAFF",
             "active": False,
+            "phone_number": "555-2222",
+            "extension": "222",
+            "job_title": "Field Officer",
+            "office": "Reduit",
         },
         headers=headers,
     )
     assert updated_user.status_code == 200
+    assert updated_user.json()["email"] == "updated-other@test.com"
     assert updated_user.json()["active"] is False
+    assert updated_user.json()["phone_number"] == "555-2222"
+    assert updated_user.json()["extension"] == "222"
+    assert updated_user.json()["job_title"] == "Field Officer"
+    assert updated_user.json()["office"] == "Reduit"
     assert seeded.post(
         "/auth/login",
         json={"email": "other@test.com", "password": PASSWORD},
