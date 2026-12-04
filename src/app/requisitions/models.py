@@ -7,7 +7,7 @@ class Requisition(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     staff_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    item_id = Column(Integer, ForeignKey("inventory_items.id"), nullable=False)
+    item_id = Column(Integer, ForeignKey("inventory_items.id"), nullable=True)
     quantity_requested = Column(Integer, nullable=False)
 
     staff_signed = Column(Boolean, default=True)
@@ -34,7 +34,8 @@ class RequisitionItem(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     requisition_id = Column(Integer, ForeignKey("requisitions.id"), nullable=False, index=True)
-    item_id = Column(Integer, ForeignKey("inventory_items.id"), nullable=False)
+    item_id = Column(Integer, ForeignKey("inventory_items.id"), nullable=True)
+    custom_item_name = Column(String(255), nullable=True)
     quantity_requested = Column(Integer, nullable=False)
     status = Column(String(50), default="PENDING_HEAD", nullable=False)
     head_accepted = Column(Boolean, nullable=True)

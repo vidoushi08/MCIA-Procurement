@@ -4,6 +4,7 @@ from src.app.database import (
     engine,
     Base,
     add_missing_columns,
+    make_requisition_item_ids_nullable,
     backfill_legacy_procurement_lines,
     make_supplier_email_nullable,
     backfill_procurement_refs,
@@ -22,6 +23,7 @@ from src.app import audit_router
 
 Base.metadata.create_all(bind=engine)
 add_missing_columns()
+make_requisition_item_ids_nullable()
 make_supplier_email_nullable()
 backfill_legacy_procurement_lines()
 backfill_procurement_refs()

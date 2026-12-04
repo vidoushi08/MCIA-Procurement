@@ -12,7 +12,7 @@ This manual covers the current requisition workflow for staff, department heads 
 
 ### Submit and follow up on a request
 
-1. Open **Create request**, add each item and quantity, and enter the purpose and specifications.
+1. Open **Create request**, add each item and quantity, and enter the purpose and specifications. If an item is not listed, choose **Item not listed** and enter its name. This does not add the item to inventory; it is sent for approval and supplier follow-up.
 2. Submit the request. It appears in **Request history** as pending Department Head review.
 3. After the Head decides, each line shows whether it was accepted or declined. A declined line also shows the Head's reason.
 4. Accepted requests proceed to Administrator approval. Items available in inventory are deducted at approval; accepted shortage lines are marked for supplier follow-up.
@@ -30,7 +30,7 @@ When a Head accepts items, active suppliers assigned to the staff member's depar
 
 ### Requisitions
 
-Review requests after the Department Head decision. Approve or decline the accepted items. Approved lines with sufficient stock are deducted from inventory; shortage lines are marked **Supplier follow-up required**.
+Review requests after the Department Head decision. Approve or decline the accepted items. Approved lines with sufficient stock are deducted from inventory; shortage and off-catalog lines are marked **Supplier follow-up required**.
 
 ### Suppliers
 

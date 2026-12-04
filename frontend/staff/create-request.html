@@ -96,7 +96,7 @@
       const matching = items.filter((item) => item.department_category === dept);
       return `<option value="">Select an item</option>${matching.map((item) =>
         `<option value="${item.id}" ${String(item.id) === String(selectedId) ? "selected" : ""}>${escapeHtml(item.item_name)}</option>`
-      ).join("")}`;
+      ).join("")}<option value="custom" ${selectedId === "custom" ? "selected" : ""}>Item not listed — enter it manually</option>`;
     }
 
     function addItemRow() {
@@ -109,6 +109,8 @@
             <select class="input request-item-select" required>${itemOptions()}</select>
             <span class="trail" data-icon="chevron-down"></span>
           </div>
+          <input class="input request-custom-item" type="text" maxlength="255"
+            placeholder="Enter the item name" aria-label="Custom item name" hidden>
         </div>
         <div class="field">
           <label>Quantity *</label>
@@ -119,6 +121,14 @@
         </div>`;
       row.querySelector(".remove-item-btn").addEventListener("click", () => {
         if (requestItems.querySelectorAll(".request-item-row").length > 1) row.remove();
+      });
+      const itemSelect = row.querySelector(".request-item-select");
+      const customItem = row.querySelector(".request-custom-item");
+      itemSelect.addEventListener("change", () => {
+        const isCustom = itemSelect.value === "custom";
+        customItem.hidden = !isCustom;
+        customItem.required = isCustom;
+        if (!isCustom) customItem.value = "";
       });
       requestItems.appendChild(row);
       hydrateIcons(row);
@@ -133,15 +143,23 @@
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const requestedItems = [...requestItems.querySelectorAll(".request-item-row")].map((row) => ({
-        item_id: Number(row.querySelector(".request-item-select").value),
-        quantity_requested: Number(row.querySelector(".request-item-quantity").value),
-      }));
+      const requestedItems = [...requestItems.querySelectorAll(".request-item-row")].map((row) => {
+        const selectedItem = row.querySelector(".request-item-select").value;
+        const itemName = row.querySelector(".request-custom-item").value.trim();
+        return {
+          ...(selectedItem === "custom"
+            ? { item_name: itemName }
+            : { item_id: Number(selectedItem) }),
+          quantity_requested: Number(row.querySelector(".request-item-quantity").value),
+        };
+      });
       const requiredFor = document.getElementById("requiredFor").value.trim();
       const reason = document.getElementById("reason").value.trim();
       if (!form.reportValidity() || requestedItems.some((line) =>
-        !line.item_id || !Number.isInteger(line.quantity_requested) || line.quantity_requested < 1
-      ) || new Set(requestedItems.map((line) => line.item_id)).size !== requestedItems.length || !requiredFor || !reason) {
+        (!line.item_id && !line.item_name) || !Number.isInteger(line.quantity_requested) || line.quantity_requested < 1
+      ) || new Set(requestedItems.map((line) =>
+        line.item_name ? `name:${line.item_name.toLocaleLowerCase()}` : `id:${line.item_id}`
+      )).size !== requestedItems.length || !requiredFor || !reason) {
         showNotice(notice, "error", "Please complete all required fields, use a unique item in each row, and enter whole quantities of at least 1.");
         return;
       }

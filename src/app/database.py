@@ -1,7 +1,8 @@
 import os
 from pathlib import Path
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import MetaData, create_engine, inspect, text
+from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +33,7 @@ MISSING_COLUMNS = {
         "supplier_notification_status": "VARCHAR(255) NULL",
     },
     "requisition_items": {
+        "custom_item_name": "VARCHAR(255) NULL",
         "head_accepted": "BOOLEAN NULL",
         "head_decision_reason": "VARCHAR(255) NULL",
     },
@@ -53,6 +55,80 @@ def add_missing_columns():
             if name not in existing:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+
+def _make_sqlite_item_ids_nullable(tables):
+    with engine.connect() as conn:
+        foreign_keys_enabled = conn.exec_driver_sql("PRAGMA foreign_keys").scalar()
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.commit()
+        try:
+            with conn.begin():
+                for table_name in tables:
+                    inspector = inspect(conn)
+                    item_id = next(
+                        column for column in inspector.get_columns(table_name)
+                        if column["name"] == "item_id"
+                    )
+                    if item_id["nullable"]:
+                        continue
+
+                    metadata = MetaData()
+                    metadata.reflect(bind=conn)
+                    source = metadata.tables[table_name]
+                    temporary_name = f"{table_name}_nullable_migration"
+                    clone_metadata = MetaData()
+                    for reflected_table in metadata.tables.values():
+                        reflected_table.to_metadata(
+                            clone_metadata,
+                            name=temporary_name if reflected_table.name == table_name else None,
+                        )
+                    clone = clone_metadata.tables[temporary_name]
+                    clone.c.item_id.nullable = True
+                    conn.execute(CreateTable(clone))
+
+                    preparer = conn.dialect.identifier_preparer
+                    quoted_table = preparer.quote(table_name)
+                    quoted_temporary = preparer.quote(temporary_name)
+                    columns = ", ".join(
+                        preparer.quote(column["name"])
+                        for column in inspector.get_columns(table_name)
+                    )
+                    conn.exec_driver_sql(
+                        f"INSERT INTO {quoted_temporary} ({columns}) "
+                        f"SELECT {columns} FROM {quoted_table}"
+                    )
+                    conn.exec_driver_sql(f"DROP TABLE {quoted_table}")
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE {quoted_temporary} RENAME TO {quoted_table}"
+                    )
+                    for index in source.indexes:
+                        conn.execute(CreateIndex(index))
+        finally:
+            setting = "ON" if foreign_keys_enabled else "OFF"
+            conn.exec_driver_sql(f"PRAGMA foreign_keys={setting}")
+            conn.commit()
+
+
+def make_requisition_item_ids_nullable():
+    tables = ("requisitions", "requisition_items")
+    inspector = inspect(engine)
+    existing = [
+        table for table in tables
+        if inspector.has_table(table)
+        and not next(
+            column for column in inspector.get_columns(table)
+            if column["name"] == "item_id"
+        )["nullable"]
+    ]
+    if not existing:
+        return
+    if engine.dialect.name == "sqlite":
+        _make_sqlite_item_ids_nullable(existing)
+    elif engine.dialect.name == "mysql":
+        with engine.begin() as conn:
+            for table in existing:
+                conn.execute(text(f"ALTER TABLE {table} MODIFY item_id INTEGER NULL"))
 
 
 def make_supplier_email_nullable():

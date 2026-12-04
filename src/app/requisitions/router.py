@@ -56,14 +56,23 @@ def _request_items(db: Session, req: models.Requisition, create_legacy: bool = F
     return [row]
 
 
-def _item_summary(db: Session, req: models.Requisition) -> str:
-    summary = []
-    for line in _request_items(db, req):
+def _line_item_name(db: Session, line: models.RequisitionItem) -> str:
+    if line.custom_item_name:
+        return line.custom_item_name
+    if line.item_id is not None:
         item = db.query(inventory_models.InventoryItem).filter(
             inventory_models.InventoryItem.id == line.item_id
         ).first()
-        item_name = item.item_name if item else f"Item #{line.item_id}"
-        summary.append(f"{item_name} × {line.quantity_requested}")
+        if item:
+            return item.item_name
+        return f"Item #{line.item_id}"
+    return "Unspecified item"
+
+
+def _item_summary(db: Session, req: models.Requisition) -> str:
+    summary = []
+    for line in _request_items(db, req):
+        summary.append(f"{_line_item_name(db, line)} × {line.quantity_requested}")
     return "; ".join(summary)
 
 
@@ -105,10 +114,7 @@ def _send_suppliers_for_accepted_lines(
     accepted_items = []
     pdf_items = []
     for line in accepted_lines:
-        item = db.query(inventory_models.InventoryItem).filter(
-            inventory_models.InventoryItem.id == line.item_id
-        ).first()
-        item_name = item.item_name if item else f"Item #{line.item_id}"
+        item_name = _line_item_name(db, line)
         accepted_items.append(f"{item_name} × {line.quantity_requested}")
         pdf_items.append({
             "description": f"{item_name}\nSpecifications: {req.request_reason or ''}".strip(),
@@ -193,10 +199,10 @@ def _head_decision_status(lines: List[models.RequisitionItem]) -> str:
     return "Pending"
 
 
-def _staff_decision_message(lines: List[models.RequisitionItem], item_names: dict) -> str:
+def _staff_decision_message(db: Session, lines: List[models.RequisitionItem]) -> str:
     outcomes = []
     for line in lines:
-        name = item_names.get(line.item_id, f"Item #{line.item_id}")
+        name = _line_item_name(db, line)
         if line.status == "DECLINED":
             outcomes.append(
                 f"Declined: {name} × {line.quantity_requested} "
@@ -223,22 +229,29 @@ def submit_requisition(
         ]
     if not requested_items:
         raise HTTPException(status_code=422, detail="At least one requested item is required")
-    item_ids = [line.item_id for line in requested_items]
-    if len(item_ids) != len(set(item_ids)):
-        raise HTTPException(status_code=400, detail="Each item can appear only once in a request")
-
-    inventory = db.query(inventory_models.InventoryItem).filter(
-        inventory_models.InventoryItem.id.in_(item_ids)
-    ).all()
+    item_ids = [line.item_id for line in requested_items if line.item_id is not None]
+    inventory = (
+        db.query(inventory_models.InventoryItem).filter(
+            inventory_models.InventoryItem.id.in_(item_ids)
+        ).all()
+        if item_ids else []
+    )
     inventory_by_id = {item.id: item for item in inventory}
     if len(inventory_by_id) != len(item_ids):
         raise HTTPException(status_code=404, detail="One or more stationery items were not found")
+    item_names = []
     for line in requested_items:
+        if line.item_name:
+            item_names.append(line.item_name.casefold())
+            continue
         item = inventory_by_id[line.item_id]
         if not item.active:
             raise HTTPException(status_code=404, detail=f"{item.item_name} is no longer available")
         if current.department.strip().lower() != item.department_category.strip().lower():
             raise HTTPException(status_code=400, detail=f"{item.item_name} is not available to your department")
+        item_names.append(item.item_name.casefold())
+    if len(item_names) != len(set(item_names)):
+        raise HTTPException(status_code=400, detail="Each item can appear only once in a request")
 
     first = requested_items[0]
     procurement_ref = _next_procurement_ref(db)
@@ -259,11 +272,13 @@ def submit_requisition(
         db.add(models.RequisitionItem(
             requisition_id=new_req.id,
             item_id=line.item_id,
+            custom_item_name=line.item_name,
             quantity_requested=line.quantity_requested,
             status="PENDING_HEAD",
         ))
     details = "; ".join(
-        f"{line.quantity_requested} x {inventory_by_id[line.item_id].item_name}"
+        f"{line.quantity_requested} x "
+        f"{line.item_name or inventory_by_id[line.item_id].item_name}"
         for line in requested_items
     )
     log_action(db, new_req.id, "SUBMITTED", f"Staff {current.id} requested {details}"[:255])
@@ -348,18 +363,12 @@ def department_head_sign(
     db.commit()
     db.refresh(req)
     ref = _procurement_ref(req)
-    item_names = {
-        item.id: item.item_name
-        for item in db.query(inventory_models.InventoryItem).filter(
-            inventory_models.InventoryItem.id.in_([line.item_id for line in requested_items])
-        ).all()
-    }
     _send_staff_email(
         db,
         req,
         f"Department Head decision for {ref}",
         f"The Department Head reviewed your request. "
-        f"{_staff_decision_message(requested_items, item_names)}",
+        f"{_staff_decision_message(db, requested_items)}",
     )
     supplier_status = None
     if accepted_lines:
@@ -439,6 +448,9 @@ def admin_sign_and_check_stock(
 
     stock_by_line = {}
     for line in accepted_lines:
+        if line.item_id is None:
+            stock_by_line[line.id] = None
+            continue
         item = db.query(inventory_models.InventoryItem).filter(
             inventory_models.InventoryItem.id == line.item_id
         ).with_for_update().first()
@@ -452,14 +464,19 @@ def admin_sign_and_check_stock(
     needs_followup = False
     for line in accepted_lines:
         item = stock_by_line[line.id]
-        if item.quantity_in_stock >= line.quantity_requested:
+        if item is not None and item.quantity_in_stock >= line.quantity_requested:
             item.quantity_in_stock -= line.quantity_requested
             line.status = "FULFILLED_FROM_STOCK"
             log_action(db, req.id, "STOCK_DEDUCTED", f"{line.quantity_requested} x {item.item_name}")
         else:
             line.status = "PENDING_FOLLOWUP"
             needs_followup = True
-            log_action(db, req.id, "FOLLOWUP_REQUIRED", f"Insufficient stock for {item.item_name}")
+            reason = (
+                f"Off-catalog item: {_line_item_name(db, line)}"
+                if item is None
+                else f"Insufficient stock for {item.item_name}"
+            )
+            log_action(db, req.id, "FOLLOWUP_REQUIRED", reason)
     req.status = "PENDING_FOLLOWUP" if needs_followup else "APPROVED"
     log_action(db, req.id, "ADMIN_SIGNED")
     db.commit()
@@ -518,8 +535,10 @@ def enrich(db: Session, reqs: List[models.Requisition]) -> List[dict]:
                     "quantity_requested": line.quantity_requested,
                     "status": line.status,
                     "head_accepted": line.head_accepted,
-                    "item_name": item.item_name if item else None,
-                    "department_category": item.department_category if item else None,
+                    "item_name": line.custom_item_name or (item.item_name if item else None),
+                    "department_category": item.department_category if item else (
+                        staff.department if staff and line.custom_item_name else None
+                    ),
                     "quotation_count": 0,
                     "head_decision_reason": line.head_decision_reason,
                 })

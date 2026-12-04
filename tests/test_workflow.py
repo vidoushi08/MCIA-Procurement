@@ -102,6 +102,71 @@ def test_staff_submission_persists_request_details_and_notifies_department_head(
     assert "A4 Paper × 5" in sent[0][2]
 
 
+def test_staff_can_request_custom_item_without_adding_it_to_inventory(seeded, monkeypatch):
+    req = submit(
+        seeded,
+        items=[{"item_name": "USB-C Ethernet adapter", "quantity_requested": 2}],
+    )
+
+    assert req["items"][0]["item_id"] is None
+    assert req["items"][0]["item_name"] == "USB-C Ethernet adapter"
+    db = SessionLocal()
+    try:
+        assert db.query(InventoryItem).filter(
+            InventoryItem.item_name == "USB-C Ethernet adapter"
+        ).first() is None
+    finally:
+        db.close()
+
+    supplier = seeded.post(
+        "/suppliers/",
+        json={
+            "name": "IT Supplier",
+            "email": "it@example.com",
+            "departments": ["Finance"],
+        },
+        headers=login(seeded, "admin@test.com"),
+    )
+    assert supplier.status_code == 200, supplier.text
+    sent = []
+    monkeypatch.setattr(
+        "src.app.notifications.send_email",
+        lambda to, subject, body: sent.append((to, subject, body)) or True,
+    )
+    head = seeded.put(
+        f"/requisitions/{req['id']}/sign-head",
+        json=head_decisions(req, {req["items"][0]["id"]}),
+        headers=login(seeded, "head@test.com"),
+    )
+    assert head.status_code == 200, head.text
+    assert any(
+        to == "it@example.com" and "USB-C Ethernet adapter × 2" in body
+        for to, _, body in sent
+    )
+    approved = seeded.put(
+        f"/requisitions/{req['id']}/sign-admin",
+        headers=login(seeded, "admin@test.com"),
+    )
+
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "PENDING_FOLLOWUP"
+    assert approved.json()["items"][0]["status"] == "PENDING_FOLLOWUP"
+    assert approved.json()["items"][0]["item_name"] == "USB-C Ethernet adapter"
+
+
+def test_requisition_rejects_empty_custom_item_name(seeded):
+    response = seeded.post(
+        "/requisitions/",
+        json={
+            "staff_id": user_id("staff@test.com"),
+            "items": [{"item_name": "   ", "quantity_requested": 1}],
+        },
+        headers=login(seeded, "staff@test.com"),
+    )
+
+    assert response.status_code == 422
+
+
 def test_department_head_makes_item_by_item_decisions_with_required_reason(seeded, monkeypatch):
     req = submit(seeded, items=[
         {"item_id": item_id("A4 Paper"), "quantity_requested": 5},

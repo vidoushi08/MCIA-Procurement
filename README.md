@@ -8,10 +8,10 @@ This platform digitizes low-value office stationery requests, supports item-by-i
 
 ## Core System Workflow
 
-1. **Multi-Item Requisition:** Staff submit multiple stationery lines together, including the purpose and specifications.
+1. **Multi-Item Requisition:** Staff submit multiple stationery lines together, including the purpose and specifications. Staff can also enter an off-catalog item without changing the inventory database.
 2. **Item-by-Item Head Decision:** The Department Head accepts or declines each line independently. A reason is required for every declined line, and staff receive the outcome of every item.
 3. **Department Supplier Emails:** Once the Head decides, active suppliers grouped under the requester's department receive an email containing accepted lines. Suppliers can be assigned to multiple departments in the Admin portal.
-4. **Administrator Approval & Follow-up:** The Administrator approves or declines accepted lines. Available stock is deducted; shortage lines are marked for supplier follow-up. The workflow currently stops before quotations, comparative tables, tenders and finance.
+4. **Administrator Approval & Follow-up:** The Administrator approves or declines accepted lines. Available stock is deducted; shortage and off-catalog lines are marked for supplier follow-up. The workflow currently stops before quotations, comparative tables, tenders and finance.
 
 ---
 

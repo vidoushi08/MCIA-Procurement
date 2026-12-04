@@ -1,11 +1,25 @@
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import List, Optional
 from datetime import datetime
 
 
 class RequisitionItemCreate(BaseModel):
-    item_id: int
+    item_id: Optional[int] = None
+    item_name: Optional[str] = Field(default=None, max_length=255)
     quantity_requested: int = Field(gt=0)
+
+    @field_validator("item_name")
+    @classmethod
+    def strip_item_name(cls, value):
+        if value is None:
+            return value
+        return value.strip() or None
+
+    @model_validator(mode="after")
+    def require_catalog_or_custom_item(self):
+        if (self.item_id is None) == (not self.item_name):
+            raise ValueError("Provide either an inventory item or a custom item name")
+        return self
 
 
 class RequisitionCreate(BaseModel):
@@ -19,7 +33,7 @@ class RequisitionCreate(BaseModel):
 
 class RequisitionItemResponse(BaseModel):
     id: int
-    item_id: int
+    item_id: Optional[int] = None
     quantity_requested: int
     status: str
     head_accepted: Optional[bool] = None
@@ -54,7 +68,7 @@ class HeadDecisionRequest(BaseModel):
 class RequisitionResponse(BaseModel):
     id: int
     staff_id: int
-    item_id: int
+    item_id: Optional[int] = None
     quantity_requested: int
     staff_signed: bool
     staff_signed_at: Optional[datetime] = None
